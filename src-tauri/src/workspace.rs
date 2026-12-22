@@ -92,6 +92,10 @@ pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String
         file.read_to_string(&mut text).map_err(|e| e.to_string())?;
         let after = version_of(&file.metadata().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         if before == after {
+            // BOM이 남으면 DBML 파서가 첫 줄에서 실패한다. 파일은 다음에 저장할 때 BOM 없이 바뀐다
+            if text.starts_with('\u{feff}') {
+                text.drain(..'\u{feff}'.len_utf8());
+            }
             return Ok(Some(DocSnapshot { text, version: after }));
         }
     }
@@ -560,6 +564,17 @@ pub(crate) mod tests {
         let v2 = saved_version(save_doc_at(&root, "a.dbml", "Table b {}", Some(&v1)).unwrap());
         assert_ne!(v1, v2);
         assert_eq!(read_doc_at(&root, "a.dbml").unwrap().unwrap().text, "Table b {}");
+    }
+
+    #[test]
+    fn bom_is_dropped_on_read_and_file_is_untouched() {
+        let root = temp_root();
+        fs::write(root.join("a.dbml"), "\u{feff}Table a {}").unwrap();
+        let doc = read_doc_at(&root, "a.dbml").unwrap().unwrap();
+        assert_eq!(doc.text, "Table a {}");
+        assert_eq!(fs::read_to_string(root.join("a.dbml")).unwrap(), "\u{feff}Table a {}");
+        saved_version(save_doc_at(&root, "a.dbml", "Table b {}", Some(&doc.version)).unwrap());
+        assert_eq!(fs::read_to_string(root.join("a.dbml")).unwrap(), "Table b {}");
     }
 
     #[test]

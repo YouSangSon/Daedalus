@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoLayout, estimateSize, groupRect, parseLayout, placeNewNotes, placeNewTables, serializeLayout, type Rect, type Size, type XY } from "./layout";
+import { autoLayout, carryRenamed, estimateSize, groupRect, parseLayout, placeNewNotes, placeNewTables, serializeLayout, type Rect, type Size, type XY } from "./layout";
 import type { ErdModel, ErdRef, ErdTable } from "./model";
 
 const table = (name: string, columns = 3): ErdTable => ({
@@ -81,6 +81,27 @@ describe("placeNewTables", () => {
     expect(next["public.b"]).toEqual(saved["public.b"]);
     expect(next["public.gone"]).toEqual(saved["public.gone"]); // 텍스트에서 사라진 테이블의 위치도 남긴다
     expectNoOverlap(next, sizes);
+  });
+});
+
+describe("carryRenamed", () => {
+  const spot = { x: 5, y: 7 };
+  const other = { x: 300, y: 0 };
+  const saved = { "public.a": spot, "public.b": other };
+  it("표 하나의 이름만 바뀌면 위치를 새 이름으로 옮긴다", () => {
+    expect(carryRenamed(modelOf("a", "b"), modelOf("a2", "b"), saved)).toEqual({ "public.a2": spot, "public.b": other });
+  });
+
+  it.each<[string, ErdModel, ErdModel, Record<string, XY>]>([
+    ["바뀐 표가 없다", modelOf("a", "b"), modelOf("a", "b"), saved],
+    ["더하기만", modelOf("a"), modelOf("a", "c"), saved],
+    ["지우기만", modelOf("a", "b"), modelOf("b"), saved],
+    ["둘이 함께 바뀌었다", modelOf("a", "b"), modelOf("a2", "b2"), saved],
+    ["컬럼 목록이 다르다", modelOf("a"), { ...modelOf(), tables: [table("a2", 4)] }, saved],
+    ["새 이름의 위치가 이미 있다", modelOf("a"), modelOf("b"), saved],
+    ["옛 표의 위치가 없다", modelOf("n"), modelOf("n2"), saved],
+  ])("%s: 그대로 돌려준다", (_, prev, next, positions) => {
+    expect(carryRenamed(prev, next, positions)).toBe(positions);
   });
 });
 

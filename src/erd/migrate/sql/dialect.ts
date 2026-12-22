@@ -71,6 +71,7 @@ export function narrows(from: string[], to: string[]) {
 }
 
 export const columnText = (t: TableId, column: string) => `${t.schema === "public" ? "" : t.schema + "."}${t.name}.${column}`;
+export const riskTypeKey = (t: TableId, column: string) => `risk-type:${columnText(t, column)}`;
 export const tableText = (t: TableId) => `${t.schema === "public" ? "" : t.schema + "."}${t.name}`;
 
 /**

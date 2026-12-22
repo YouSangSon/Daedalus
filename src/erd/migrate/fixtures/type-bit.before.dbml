@@ -1,0 +1,7 @@
+Table t {
+  id int [pk]
+  a varchar(8)
+  b varbit(8)
+  c int
+  d int [default: 3]
+}

@@ -6,8 +6,17 @@ import { changedParts, columnText, defaultSql, dropKey, enumNarrowing, quoteStri
 
 const q = (name: string) => `"${name.replace(/"/g, '""')}"`;
 const table = (t: TableId, ctx: Ctx) => (showsSchema(t, ctx) ? `${q(t.schema)}.${q(t.name)}` : q(t.name));
-const owner = (t: TableId, ctx: Ctx) => (showsSchema(t, ctx) ? quoteString(t.schema) : "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')");
-const inString = (sql: string) => sql.replace(/'/g, "''"); // EXECUTE IMMEDIATE 문자열 안에 넣을 SQL
+const owner = (t: TableId, ctx: Ctx) => (showsSchema(t, ctx) ? literal(t.schema) : "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')");
+
+// SQL*Plus는 문자열 안에서도 줄 단위로 명령을 읽는다. / 줄은 문을 실행해 버리고 다음 줄은 명령(HOST면 셸)이 되며, 빈 줄과 끝의 ;·-도 문을 끊거나 바꾼다.
+// 그래서 DBML에서 온 줄바꿈은 SQL에 그대로 쓰지 않고 CHR로 쓴다.
+const NEWLINE = /[\r\n]/;
+/** EXECUTE IMMEDIATE 문자열 안에 넣을 SQL. SQL*Plus는 5000자쯤을 넘는 줄을 버리므로 문자열 밖에서 줄을 나눈다. 다음 줄은 늘 ' 로 시작한다 */
+const inString = (sql: string) => sql.replace(/'/g, "''").replace(/[\r\n]/g, (c) => `' || CHR(${c.charCodeAt(0)}) ||\n'`);
+/** PL/SQL 블록 안에서 쓰는 문자열 */
+const literal = (s: string) => `'${inString(s)}'`;
+/** 줄바꿈이 든 문은 통째로 문자열로 실행한다. COMMENT ON은 문자열 리터럴만 받아서 값만 CHR로 바꿀 수 없다 */
+const inBlock = (sql: string) => `BEGIN\n  EXECUTE IMMEDIATE ${literal(sql.replace(/;$/, ""))};\nEND;\n/`;
 
 const typeSql = (c: ColumnSnap) => (c.enum ? "nvarchar2(255)" : c.type);
 const enumCheck = (column: string, values: string[]) => `CHECK (${q(column)} IN (${values.map(quoteString).join(", ")}))`;
@@ -38,13 +47,13 @@ function dropIndex(t: TableId, i: IndexSnap, ctx: Ctx): Rendered {
   const cols = i.columns.map((c) => c.value).join(",");
   // 유니크는 제약(ALTER TABLE ADD UNIQUE)이면 제약을, 인덱스만 있으면 인덱스를 지운다. 기본키의 인덱스는 건드리지 않는다
   const select =
-    `SELECT x.index_name AS name, x.owner FROM all_indexes x WHERE x.table_owner = ${owner(t, ctx)} AND x.table_name = ${quoteString(t.name)} ` +
+    `SELECT x.index_name AS name, x.owner FROM all_indexes x WHERE x.table_owner = ${owner(t, ctx)} AND x.table_name = ${literal(t.name)} ` +
     `AND x.uniqueness = '${i.unique ? "UNIQUE" : "NONUNIQUE"}' ` +
-    `AND (SELECT LISTAGG(ic.column_name, ',') WITHIN GROUP (ORDER BY ic.column_position) FROM all_ind_columns ic WHERE ic.index_owner = x.owner AND ic.index_name = x.index_name) = ${quoteString(cols)} ` +
+    `AND (SELECT LISTAGG(ic.column_name, ',') WITHIN GROUP (ORDER BY ic.column_position) FROM all_ind_columns ic WHERE ic.index_owner = x.owner AND ic.index_name = x.index_name) = ${literal(cols)} ` +
     `AND NOT EXISTS (SELECT 1 FROM all_constraints k WHERE k.owner = x.table_owner AND k.index_name = x.index_name AND k.constraint_type = 'P')`;
   const run = `DECLARE c VARCHAR2(128);
   BEGIN
-    SELECT MAX(constraint_name) INTO c FROM all_constraints WHERE owner = ${owner(t, ctx)} AND table_name = ${quoteString(t.name)} AND index_name = n AND constraint_type = 'U';
+    SELECT MAX(constraint_name) INTO c FROM all_constraints WHERE owner = ${owner(t, ctx)} AND table_name = ${literal(t.name)} AND index_name = n AND constraint_type = 'U';
     IF c IS NOT NULL THEN EXECUTE IMMEDIATE 'ALTER TABLE ${inString(table(t, ctx))} DROP CONSTRAINT "' || c || '"';
     ELSE EXECUTE IMMEDIATE 'DROP INDEX "' || o || '"."' || n || '"'; END IF;
   END;`;
@@ -82,9 +91,9 @@ function dropForeignKey(f: ForeignKeySnap, ctx: Ctx): Stmt {
   if (f.name) return { step: 1, sql: `ALTER TABLE ${table(f.table, ctx)} DROP CONSTRAINT ${q(f.name)};` };
   const select =
     `SELECT c.constraint_name AS name, c.owner FROM all_constraints c JOIN all_constraints r ON r.owner = c.r_owner AND r.constraint_name = c.r_constraint_name ` +
-    `WHERE c.owner = ${owner(f.table, ctx)} AND c.table_name = ${quoteString(f.table.name)} AND c.constraint_type = 'R' ` +
-    `AND r.owner = ${owner(f.refTable, ctx)} AND r.table_name = ${quoteString(f.refTable.name)} ` +
-    `AND ${consColumns("c")} = ${quoteString(f.columns.join(","))} AND ${consColumns("r")} = ${quoteString(f.refColumns.join(","))}`;
+    `WHERE c.owner = ${owner(f.table, ctx)} AND c.table_name = ${literal(f.table.name)} AND c.constraint_type = 'R' ` +
+    `AND r.owner = ${owner(f.refTable, ctx)} AND r.table_name = ${literal(f.refTable.name)} ` +
+    `AND ${consColumns("c")} = ${literal(f.columns.join(","))} AND ${consColumns("r")} = ${literal(f.refColumns.join(","))}`;
   return { step: 1, sql: lookupAndRun(select, dropConstraintRun(f.table, ctx), `${table(f.table, ctx)}의 (${f.columns.join(", ")}) 외래키`) };
 }
 
@@ -96,9 +105,10 @@ function createTable(t: TableSnap, ctx: Ctx): Rendered {
     ...(t.primaryKey ? [`PRIMARY KEY (${t.primaryKey.map(q).join(", ")})`] : []),
     ...t.indexes.filter(uniqueConstraint).map((i) => `UNIQUE (${indexColumns(i)})`),
   ];
+  const create = `CREATE TABLE ${table(t.id, ctx)} (\n${lines.map((l) => `  ${l}`).join(",\n")}\n);`;
   return {
     stmts: [
-      { step: 4, sql: `CREATE TABLE ${table(t.id, ctx)} (\n${lines.map((l) => `  ${l}`).join(",\n")}\n);` },
+      { step: 4, sql: NEWLINE.test([table(t.id, ctx), ...lines].join("")) ? inBlock(create) : create },
       ...indexes.flatMap((r) => r.stmts),
       ...(t.note ? [{ step: 10 as const, sql: comment(`TABLE ${table(t.id, ctx)}`, t.note) }] : []),
       ...t.columns.filter((c) => c.note).map((c) => columnComment(t.id, c, ctx)),
@@ -132,12 +142,12 @@ function alterColumn(t: TableId, from: ColumnSnap, to: ColumnSnap, ctx: Ctx): Re
 /** enum CHECK와 이름 없는 CHECK를 모두 지우고 지금 것을 다시 건다. NOT NULL이 만든 CHECK("c" IS NOT NULL)와 이름 있는 CHECK는 남긴다 */
 function replaceUnnamedChecks(t: TableId, to: { expression: string }[], enumsTo: EnumCheck[], keep: string[], ctx: Ctx): Stmt[] {
   // shortcut: "c" IS NOT NULL 꼴의 CHECK는 NOT NULL로 보고 남긴다. 같은 식을 직접 쓴 CHECK도 남는다
-  const keepNamed = keep.length > 0 ? ` AND constraint_name NOT IN (${keep.map(quoteString).join(", ")})` : "";
+  const keepNamed = keep.length > 0 ? ` AND constraint_name NOT IN (${keep.map(literal).join(", ")})` : "";
   return [
     {
       step: 2,
       sql: `BEGIN
-  FOR r IN (SELECT constraint_name FROM all_constraints WHERE owner = ${owner(t, ctx)} AND table_name = ${quoteString(t.name)} AND constraint_type = 'C'${keepNamed}
+  FOR r IN (SELECT constraint_name FROM all_constraints WHERE owner = ${owner(t, ctx)} AND table_name = ${literal(t.name)} AND constraint_type = 'C'${keepNamed}
             AND NOT REGEXP_LIKE(search_condition_vc, '^"[^"]+" IS NOT NULL$')) LOOP
     EXECUTE IMMEDIATE 'ALTER TABLE ${inString(table(t, ctx))} DROP CONSTRAINT "' || r.constraint_name || '"';
   END LOOP;
@@ -149,17 +159,17 @@ END;
   ];
 }
 
-export const oracle: Dialect = {
+const statements: Dialect = {
   label: "Oracle",
   transaction: "Oracle의 DDL은 문마다 확정됩니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. PL/SQL 블록은 / 줄에서 실행됩니다",
   // SQL*Plus는 주석 안의 &에서도 값을 묻는다. PL/SQL 블록의 / 줄처럼 SQL*Plus에서 실행하는 것을 전제로 한다
   firstLine: (sql) => (sql.includes("&") ? "SET DEFINE OFF" : undefined),
   render(c: Change, ctx: Ctx): Rendered {
     switch (c.op) {
-      case "createSchema":
-        return {
-          stmts: [{ step: 3, sql: `CREATE USER ${q(c.schema)}\nNO AUTHENTICATION\nDEFAULT TABLESPACE system\nTEMPORARY TABLESPACE temp\nQUOTA UNLIMITED ON system;` }],
-        };
+      case "createSchema": {
+        const create = `CREATE USER ${q(c.schema)}\nNO AUTHENTICATION\nDEFAULT TABLESPACE system\nTEMPORARY TABLESPACE temp\nQUOTA UNLIMITED ON system;`;
+        return { stmts: [{ step: 3, sql: NEWLINE.test(c.schema) ? inBlock(create) : create }] };
+      }
       case "createEnum":
       case "alterEnum":
       case "dropEnum":
@@ -209,5 +219,15 @@ export const oracle: Dialect = {
     return h.kind === "column"
       ? `ALTER TABLE ${table(h.table!, ctx)} RENAME COLUMN ${q(h.from)} TO ${q(h.to)};`
       : `ALTER TABLE ${table({ schema: h.table!.schema, name: h.from }, ctx)} RENAME TO ${q(h.to)};`;
+  },
+};
+
+export const oracle: Dialect = {
+  ...statements,
+  render(c, ctx) {
+    const r = statements.render(c, ctx);
+    // CREATE USER(3)·CREATE TABLE(4)은 스스로 줄을 나누므로 만드는 곳에서 본다. / 로 끝나는 것은 이미 블록이다
+    const safe = (s: Stmt) => (s.step === 3 || s.step === 4 || s.sql.endsWith("\n/") || !NEWLINE.test(s.sql) ? s : { ...s, sql: inBlock(s.sql) });
+    return { ...r, stmts: r.stmts.map(safe) };
   },
 };

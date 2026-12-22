@@ -276,6 +276,21 @@ describe("PostgreSQL 타입 바꾸기", () => {
     expect(alter("text", "varchar(5)")).toBe('ALTER COLUMN "s" TYPE varchar(5) USING "s"::varchar;');
     expect(alter("int", "decimal(10,2)")).toBe('ALTER COLUMN "s" TYPE decimal(10,2) USING "s"::decimal;');
     expect(alter("text", "char(5)")).toBe('ALTER COLUMN "s" TYPE char(5) USING "s"::text;');
+    expect(alter("varchar", "bit(4)")).toBe('ALTER COLUMN "s" TYPE bit(4) USING "s"::varbit;');
+    expect(alter("varbit", "bit(4)")).toBe('ALTER COLUMN "s" TYPE bit(4) USING "s"::varbit;');
+    expect(alter("varchar[]", "bit(4)[]")).toBe('ALTER COLUMN "s" TYPE bit(4)[] USING "s"::varbit[];');
+  });
+
+  it.each(["int", "integer", "bigint", "int8", "int[]"])("%s를 bit(n)으로 바꾸는 문은 위쪽 비트가 오류 없이 잘리므로 주석이다", (type) => {
+    const to = type.endsWith("[]") ? "bit(4)[]" : "bit(4)";
+    const before = `Table t {\n  id int [pk]\n  s ${type} [default: 1]\n}\n`;
+    const after = `Table t {\n  id int [pk]\n  s ${to} [not null]\n}\n`;
+    const sql = sqlFrom(before, after, "postgres");
+    const n = warningNumber(sql, "비트가 오류 없이 잘립니다");
+    expect(warningSection(sql).join("\n")).not.toContain("새 길이를 넘는 값이 있으면 실패");
+    expect(bodyLines(sql, 'COLUMN "s"').length).toBeGreaterThan(1);
+    expect(bodyLines(sql, 'COLUMN "s"').every((l) => l.startsWith(`-- [${n}] `))).toBe(true);
+    expect(live(sqlFrom(before, after, "postgres", true))).toContain(`TYPE ${to} USING "s"::${to};`);
   });
 });
 
@@ -295,6 +310,39 @@ describe("이름과 식의 인용", () => {
     const held = sql.split(/\r\n|\r|\n/).filter((l) => /^\s*0\)/.test(l) || /^-- \[\d+\] .*0\)/.test(l));
     expect(held.length).toBeGreaterThan(0);
     expect(held.every((l) => l.startsWith("-- ["))).toBe(true);
+  });
+
+  it("MySQL은 DB에서 찾은 이름의 백틱을 두 번 쓴다", () => {
+    const t = (rest: string) => `Table p {\n  id int [pk]\n}\nTable t {\n  id int [pk]\n  a int\n${rest}}\n`;
+    const sql = live(sqlFrom(t("  b int [ref: > p.id]\n  indexes {\n    a\n  }\n  checks {\n    `a > 0`\n  }\n"), t("  b int\n"), "mysql"));
+    for (const name of ["INDEX_NAME", "CONSTRAINT_NAME"]) expect(sql).toContain(`REPLACE(${name}, '\`', '\`\`')`);
+    expect(sql).not.toMatch(/`', (INDEX|CONSTRAINT)_NAME, '`/);
+  });
+
+  // SQL*Plus는 문자열 안에서도 줄 단위로 명령을 읽는다. / 줄은 지금까지의 문을 실행하고 다음 줄은 명령이 된다
+  it.each([
+    ["표 노트", "Table t [note: '''x\n/\nHOST id''']", ""],
+    ["컬럼 노트", "Table t", "  a int [note: '''x\n/\nHOST id''']\n"],
+    ["기본값", "Table t", "  a varchar2(20) [default: '''x\n/\nHOST id''']\n"],
+    ["CHECK 식", "Table t", "  checks {\n    `id <> 1\n/\nHOST id\n`\n  }\n"],
+    ["컬럼 이름", "Table t", '  "x\\n/\\nHOST id" int [unique]\n'],
+    ["표 이름", 'Table "x\\n/\\nHOST id"', "  a int [unique]\n"],
+    ["스키마 이름", 'Table "x\\n/\\nHOST id".t', "  a int [unique]\n"],
+    ["CHECK 이름", "Table t", "  checks {\n    `id > 0`\n    `id > 1` [name: '''x\n/\nHOST id''']\n  }\n"],
+  ])("Oracle: %s의 줄바꿈이 SQL*Plus 명령 줄이 되지 않는다", (_, head, body) => {
+    const none = "Table z {\n  id int [pk]\n}\n";
+    const evil = `${head} {\n  id int [pk]\n${body}}\n`;
+    const plain = `${head.replace(/ \[note.*/s, "")} {\n  id int [pk]\n}\n`;
+    const all = [[none, evil], [evil, none], [plain, evil], [evil, plain]].map(([b, a]) => sqlFrom(b, a, "oracle", true));
+    for (const sql of all) expect(sql).not.toMatch(/^\s*HOST/m);
+    expect(all[0]).toContain("CHR(10)");
+  });
+
+  it("Oracle: 감싼 문도 SQL*Plus가 버리는 긴 줄(5000자)을 만들지 않는다", () => {
+    const columns = Array.from({ length: 100 }, (_, i) => `  column_${i} varchar2(100) [not null]\n`).join("");
+    const sql = sqlFrom("Table z {\n  id int [pk]\n}\n", `Table t {\n  id int [pk]\n${columns}  checks {\n    \`id > 0\nOR 1 = 1\`\n  }\n}\n`, "oracle", true);
+    expect(sql).toContain("EXECUTE IMMEDIATE 'CREATE TABLE");
+    expect(Math.max(...sql.split("\n").map((l) => l.length))).toBeLessThan(1000);
   });
 
   it("Oracle은 &가 있으면 SQL*Plus가 값을 묻지 않게 맨 앞에 SET DEFINE OFF를 둔다", () => {

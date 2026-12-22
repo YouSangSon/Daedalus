@@ -15,7 +15,7 @@ import {
   type ErdFlowNode, type PlacedFlowNode, type RefFlowEdge, type TableFlowNode,
 } from "./flow";
 import { GroupNode } from "./GroupNode";
-import { autoLayout, estimateSize, own, placeNewNotes, placeNewTables, serializeLayout, type LayoutFile, type Rect, type XY } from "./layout";
+import { autoLayout, carryRenamed, estimateSize, own, placeNewNotes, placeNewTables, serializeLayout, type LayoutFile, type Rect, type XY } from "./layout";
 import type { ErdModel, TableId } from "./model";
 import { NoteNode, NoteResizeEnd } from "./NoteNode";
 import { RefEdge } from "./RefEdge";
@@ -88,7 +88,13 @@ function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, ex
   );
 
   // 위치가 없는 테이블·메모에 자리를 준다. 테이블이 하나도 놓이지 않았으면 전체를 정렬하고, 일부만 없으면 아래에 줄지어 놓는다.
+  const lastModel = useRef(model);
   useEffect(() => {
+    const prev = lastModel.current;
+    lastModel.current = model;
+    const carried = carryRenamed(prev, model, latest.current.tables);
+    if (carried !== latest.current.tables) update({ ...latest.current, tables: carried });
+    setBeforeArrange((before) => before && carryRenamed(prev, model, before));
     const current = latest.current;
     if (model.tables.length > 0 && !model.tables.some((t) => current.tables[t.id])) {
       let cancelled = false; // 메모는 정렬이 끝나 이 효과가 다시 돌 때 놓는다

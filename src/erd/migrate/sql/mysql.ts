@@ -22,6 +22,9 @@ const columnSql = (c: ColumnSnap) =>
 const indexColumns = (i: IndexSnap) => i.columns.map((c) => `${c.expression ? `(${c.value})` : q(c.value)}${c.desc ? " DESC" : ""}`).join(", ");
 const indexSql = (i: IndexSnap) => `${i.unique ? "UNIQUE " : ""}INDEX${i.name ? ` ${q(i.name)}` : ""} (${indexColumns(i)})${i.type ? ` USING ${i.type.toUpperCase()}` : ""}`;
 
+/** CONCAT 안에서 카탈로그의 이름을 백틱으로 감싼다. 이름에 든 백틱은 두 번 써야 이름이 거기서 끝나지 않는다 */
+const quotedName = (column: string) => `'\`', REPLACE(${column}, '\`', '\`\`'), '\`'`;
+
 /** @s에 만든 문을 실행한다. 찾지 못해 @s가 NULL이면 PREPARE가 실패해 멈춘다 */
 const run = (select: string, step: Stmt["step"], orNothing = false): Stmt => ({
   step,
@@ -30,7 +33,7 @@ const run = (select: string, step: Stmt["step"], orNothing = false): Stmt => ({
 
 function dropUnnamedIndex(t: TableId, columns: string[], unique: boolean, ctx: Ctx, step: Stmt["step"]): Stmt {
   return run(
-    `SELECT CONCAT('ALTER TABLE ', ${tableInString(t, ctx)}, ' DROP INDEX \`', INDEX_NAME, '\`') FROM information_schema.STATISTICS ` +
+    `SELECT CONCAT('ALTER TABLE ', ${tableInString(t, ctx)}, ' DROP INDEX ', ${quotedName("INDEX_NAME")}) FROM information_schema.STATISTICS ` +
       `WHERE TABLE_SCHEMA = ${schemaOf(t, ctx)} AND TABLE_NAME = ${quote(t.name)} AND INDEX_NAME <> 'PRIMARY' AND NON_UNIQUE = ${unique ? 0 : 1} ` +
       `GROUP BY INDEX_NAME HAVING GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ',') = ${quote(columns.join(","))} LIMIT 1`,
     step,
@@ -53,7 +56,7 @@ function dropForeignKey(f: ForeignKeySnap, ctx: Ctx): Stmt[] {
   const drop: Stmt = f.name
     ? { step: 1, sql: `ALTER TABLE ${table(f.table, ctx)} DROP FOREIGN KEY ${q(f.name)};` }
     : run(
-        `SELECT CONCAT('ALTER TABLE ', ${tableInString(f.table, ctx)}, ' DROP FOREIGN KEY \`', CONSTRAINT_NAME, '\`') FROM information_schema.KEY_COLUMN_USAGE ` +
+        `SELECT CONCAT('ALTER TABLE ', ${tableInString(f.table, ctx)}, ' DROP FOREIGN KEY ', ${quotedName("CONSTRAINT_NAME")}) FROM information_schema.KEY_COLUMN_USAGE ` +
           `WHERE TABLE_SCHEMA = ${schemaOf(f.table, ctx)} AND TABLE_NAME = ${quote(f.table.name)} AND REFERENCED_TABLE_SCHEMA = ${schemaOf(f.refTable, ctx)} AND REFERENCED_TABLE_NAME = ${quote(f.refTable.name)} ` +
           `GROUP BY CONSTRAINT_NAME HAVING GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) = ${quote(f.columns.join(","))} ` +
           `AND GROUP_CONCAT(REFERENCED_COLUMN_NAME ORDER BY ORDINAL_POSITION) = ${quote(f.refColumns.join(","))} LIMIT 1`,
@@ -136,7 +139,7 @@ export const mysql: Dialect = {
         return {
           stmts: [
             run(
-              `SELECT CONCAT('ALTER TABLE ', ${tableInString(c.table, ctx)}, ' ', GROUP_CONCAT(CONCAT('DROP CHECK \`', CONSTRAINT_NAME, '\`') SEPARATOR ', ')) ` +
+              `SELECT CONCAT('ALTER TABLE ', ${tableInString(c.table, ctx)}, ' ', GROUP_CONCAT(CONCAT('DROP CHECK ', ${quotedName("CONSTRAINT_NAME")}) SEPARATOR ', ')) ` +
                 `FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = ${schemaOf(c.table, ctx)} AND TABLE_NAME = ${quote(c.table.name)} ` +
                 `AND CONSTRAINT_TYPE = 'CHECK' AND CONSTRAINT_NAME NOT IN (${keep}) HAVING COUNT(*) > 0`,
               2,

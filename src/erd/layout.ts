@@ -129,6 +129,21 @@ export function placeNewTables(
   return { ...saved, ...rowsBelow([...placed, ...others], missing.map((t) => ({ id: t.id, size: sizes[t.id] }))) };
 }
 
+/**
+ * 표 이름을 바꾸면 위치를 새 이름으로 옮긴다. 직전 모델에서 표 하나가 사라지고 하나가 생겼고 컬럼 이름 목록이 같을 때만 이름을 바꾼 것으로 본다.
+ * 새 이름의 위치가 이미 있거나 둘 이상 바뀌었으면 saved를 그대로 돌려준다.
+ */
+export function carryRenamed(prev: ErdModel, next: ErdModel, saved: Record<TableId, XY>): Record<TableId, XY> {
+  const without = (a: ErdModel, b: ErdModel) => a.tables.filter((t) => !b.tables.some((u) => u.id === t.id));
+  const [gone, ...otherGone] = without(prev, next);
+  const [born, ...otherBorn] = without(next, prev);
+  if (!gone || !born || otherGone.length > 0 || otherBorn.length > 0) return saved;
+  const names = (t: ErdTable) => JSON.stringify(t.columns.map((c) => c.name));
+  if (!own(saved, gone.id) || own(saved, born.id) || names(gone) !== names(born)) return saved;
+  const { [gone.id]: spot, ...rest } = saved;
+  return { ...rest, [born.id]: spot };
+}
+
 /** 위치가 없는 메모를 테이블과 메모 전부의 아래에 200×120으로 놓는다. 놓을 것이 없으면 saved를 그대로 돌려준다. */
 export function placeNewNotes(model: ErdModel, saved: Record<string, Rect>, tables: Rect[]): Record<string, Rect> {
   const missing = model.notes.filter((n) => !own(saved, n.name));

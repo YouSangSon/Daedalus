@@ -1,0 +1,9 @@
+// dialects: postgres
+// 문자열·비트에서는 varbit을 거쳐 길이가 다르면 멈추고, 정수에서는 위쪽 비트가 잘리므로 주석으로 둔다
+Table t {
+  id int [pk]
+  a bit(4)
+  b bit(4)
+  c bit(4) [not null]
+  d bit(4)
+}

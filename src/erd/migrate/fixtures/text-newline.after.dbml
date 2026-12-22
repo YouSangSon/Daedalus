@@ -1,0 +1,21 @@
+// 여러 줄 노트·기본값·CHECK 식. / 만 있는 줄은 내보내기 SQL이 SQL*Plus에서 깨져 여기에 넣지 못한다(migrate.test.ts가 맡는다)
+Table t [note: '''첫 줄
+
+셋째 줄'''] {
+  id int [pk]
+  a int [note: '''it's
+둘째 줄''']
+  b varchar(40) [default: '''it's
+둘째 줄''']
+}
+
+Table n {
+  id int [pk]
+  b varchar(40) [default: '''첫 줄
+둘째 줄''']
+
+  checks {
+    `1 > 0
+    AND 2 > 1`
+  }
+}

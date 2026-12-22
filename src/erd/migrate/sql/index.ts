@@ -1,7 +1,7 @@
 // 변경 목록을 방언의 SQL 문서로 쓴다 (DESIGN 26.4 "출력 순서"). 머리말, 번호 붙인 경고, 단계별 본문 순서다.
 import type { Change, RenameHint } from "../diff.ts";
 import type { SchemaSnap } from "../snapshot.ts";
-import { changedParts, columnText, dropKey, tableText, type Ctx, type Dialect, type Stmt, type Warning } from "./dialect.ts";
+import { changedParts, columnText, dropKey, riskTypeKey, tableText, type Ctx, type Dialect, type Stmt, type Warning } from "./dialect.ts";
 import { mssql } from "./mssql.ts";
 import { mysql } from "./mysql.ts";
 import { oracle } from "./oracle.ts";
@@ -47,7 +47,7 @@ function commonWarnings(c: Change): Warning[] {
     case "alterColumn": {
       const p = changedParts(c.from, c.to);
       const w: Warning[] = [];
-      if (p.type) w.push({ key: `risk-type:${columnText(c.table, c.to.name)}`, kind: "risk", text: `${columnText(c.table, c.to.name)}의 타입을 ${c.from.type}에서 ${c.to.type}로 바꿉니다. 바꿀 수 없거나 새 길이를 넘는 값이 있으면 실패합니다. 소수 자릿수·시간 정밀도를 줄이면 DB에 따라 실패하지 않고 반올림될 수 있습니다` });
+      if (p.type) w.push({ key: riskTypeKey(c.table, c.to.name), kind: "risk", text: `${columnText(c.table, c.to.name)}의 타입을 ${c.from.type}에서 ${c.to.type}로 바꿉니다. 바꿀 수 없거나 새 길이를 넘는 값이 있으면 실패합니다. 소수 자릿수·시간 정밀도를 줄이면 DB에 따라 실패하지 않고 반올림될 수 있습니다` });
       if (p.notNull && c.to.notNull) w.push({ key: `risk-null:${columnText(c.table, c.to.name)}`, kind: "risk", text: `${columnText(c.table, c.to.name)}에 NOT NULL을 겁니다. NULL인 행이 있으면 실패합니다` });
       return w;
     }
@@ -106,8 +106,9 @@ export function migrationSql(
       addWarning({ key: `unsupported:${warnings.length}`, kind: "unsupported", text: r.unsupported });
       continue;
     }
-    commonWarnings(c).forEach(addWarning);
+    // 방언의 경고가 먼저다. 같은 키의 공통 경고를 대신할 수 있다
     r.warnings?.forEach(addWarning);
+    commonWarnings(c).forEach(addWarning);
     const hold = c.becauseOf ? dropKey(c.becauseOf) : c.op === "dropTable" || c.op === "dropColumn" ? commonWarnings(c)[0].key : undefined;
     const rendered = r.stmts.map((s) => ({ ...s, hold: s.hold ?? hold }));
     if (c.op === "addColumn" && rendered[0]) firstStmt.set(`addColumn:${c.table.schema}.${c.table.name}.${c.column.name}`, rendered[0]);
