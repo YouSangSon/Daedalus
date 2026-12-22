@@ -1,0 +1,12 @@
+// dialects: postgres mssql oracle
+// MySQL은 큰따옴표를 문자열로 읽는다. check가 MySQL을 맡는다
+Table t {
+  id int [pk]
+  qty int [check: `"qty" >= 0`]
+  price int
+
+  checks {
+    `"price" > 0` [name: 'price_pos']
+    `"qty" < 1000`
+  }
+}

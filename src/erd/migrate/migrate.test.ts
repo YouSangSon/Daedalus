@@ -1,0 +1,323 @@
+import { Parser } from "@dbml/core";
+import { describe, expect, it } from "vitest";
+import { diffSchemas, mentions, type Change } from "./diff";
+import { snapshot, type NormalizedModel } from "./snapshot";
+import { migrationSql, type SqlDialect } from "./sql/index";
+
+const DIALECTS: SqlDialect[] = ["postgres", "mysql", "mssql", "oracle"];
+const FIXTURES = import.meta.glob<string>("./fixtures/*.dbml", { query: "?raw", import: "default", eager: true });
+const header = { source: "지금.dbml", base: "파일 기준.dbml", createdAt: "2026-12-15T00:00:00Z" };
+
+const snap = (text: string) => snapshot(new Parser().parse(text, "dbmlv2").normalize() as unknown as NormalizedModel);
+const read = (name: string) => FIXTURES[`./fixtures/${name}`];
+function pair(name: string) {
+  const before = snap(read(`${name}.before.dbml`));
+  const after = snap(read(`${name}.after.dbml`));
+  return { before, after, diff: diffSchemas(before, after) };
+}
+const sqlOf = (name: string, dialect: SqlDialect, includeDestructive = false) => {
+  const { before, after, diff } = pair(name);
+  return migrationSql(diff, { before, after }, dialect, header, { includeDestructive });
+};
+/** 주석이 아닌(실행되는) 줄만 */
+const live = (sql: string) =>
+  sql
+    .split("\n")
+    .filter((l) => !l.startsWith("--"))
+    .join("\n");
+/** 경고 목록에서 그 문장을 가진 경고의 번호 */
+const warningNumber = (sql: string, text: string) => {
+  const line = sql.split("\n").find((l) => /^-- \[\d+\] \(/.test(l) && l.includes(text));
+  expect(line, `경고 "${text}"`).toBeDefined();
+  return Number(/^-- \[(\d+)\]/.exec(line!)![1]);
+};
+/** 본문(경고 목록 뒤)에서 그 말을 담은 줄 */
+const bodyLines = (sql: string, word: string) =>
+  sql
+    .split("\n")
+    .slice(sql.split("\n").findIndex((l) => /^-- \d+\. /.test(l)))
+    .filter((l) => l.includes(word) && !/^-- \d+\. /.test(l));
+const opsOf = (changes: Change[]) => changes.map((c) => c.op);
+/** 고정 쌍 없이 DBML 두 개로 */
+const sqlFrom = (beforeText: string, afterText: string, dialect: SqlDialect, includeDestructive = false) => {
+  const before = snap(beforeText);
+  const after = snap(afterText);
+  return migrationSql(diffSchemas(before, after), { before, after }, dialect, header, { includeDestructive });
+};
+/** 첫 줄 "-- 경고"부터 빈 줄 전까지 */
+const warningSection = (sql: string) => {
+  const lines = sql.split(/\r\n|\r|\n/);
+  const start = lines.indexOf("-- 경고");
+  return lines.slice(start, lines.indexOf("", start));
+};
+const pairs = Object.keys(FIXTURES)
+  .filter((f) => f.endsWith(".before.dbml"))
+  .map((f) => f.slice("./fixtures/".length, -".before.dbml".length));
+
+describe("스냅숏", () => {
+  it("실제 NOT NULL, 기본키, 컬럼 unique, enum 값, 기본값, 주석을 담는다", () => {
+    const s = snap(`Enum s {
+  a
+  b
+}
+
+Table t [note: '표'] {
+  id int [pk, increment]
+  code varchar(10) [unique, not null]
+  st s [default: 'a']
+  score decimal(5,1) [default: 1.5, note: '점수']
+  plain int
+
+  indexes {
+    (code, st) [name: 'ix_code_st']
+  }
+}`);
+    const t = s.tables[0];
+    const col = (name: string) => t.columns.find((c) => c.name === name)!;
+    expect(t.primaryKey).toEqual(["id"]);
+    expect(col("id")).toMatchObject({ notNull: true, increment: true });
+    expect(col("plain")).toMatchObject({ notNull: false, increment: false });
+    expect(col("st").enum?.values).toEqual(["a", "b"]);
+    expect(col("st").default).toEqual({ type: "string", value: "a" });
+    expect(col("score")).toMatchObject({ type: "decimal(5,1)", default: { type: "number", value: "1.5" }, note: "점수" });
+    expect(t.note).toBe("표");
+    expect(t.indexes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ unique: true, columns: [expect.objectContaining({ value: "code" })] }),
+        expect.objectContaining({ name: "ix_code_st", unique: false }),
+      ]),
+    );
+    expect(t.indexes.find((i) => i.unique)?.name).toBeUndefined();
+  });
+});
+
+describe("변경 목록", () => {
+  it.each(pairs)("%s: 같은 스키마끼리는 바뀐 것이 없다", (name) => {
+    const after = snap(read(`${name}.after.dbml`));
+    expect(diffSchemas(after, after)).toEqual({ changes: [], renames: [] });
+    expect(migrationSql(diffSchemas(after, after), { before: after, after }, "postgres", header)).toContain("-- 바뀐 것이 없습니다");
+  });
+
+  it.each(pairs)("%s: 기준과 지금이 다르면 변경이 하나 이상 나온다", (name) => {
+    expect(pair(name).diff.changes.length).toBeGreaterThan(0);
+  });
+
+  it("컬럼 더하기·고치기와 enum 만들기·바꾸기·지우기를 낸다", () => {
+    expect(opsOf(pair("add-column").diff.changes)).toEqual(["addColumn", "addColumn", "addColumn", "addColumn"]);
+    // st는 enum 값이, k는 타입(enum → varchar)이 바뀐다. SQL Server·Oracle의 enum CHECK는 이름 없는 CHECK 묶음으로 다시 건다
+    expect(opsOf(pair("enum").diff.changes)).toEqual(["alterEnum", "createEnum", "addColumn", "alterColumn", "alterColumn", "replaceUnnamedChecks", "dropEnum"]);
+  });
+
+  it("표를 지우면 그 표를 참조하던 외래키 지우기가 그 표 때문(becauseOf)이다", () => {
+    const changes = pair("drop-table").diff.changes;
+    expect(changes.find((c) => c.op === "dropForeignKey")?.becauseOf).toBe("public.users");
+    expect(changes.find((c) => c.op === "dropTable")).toBeDefined();
+  });
+});
+
+describe("RENAME 후보", () => {
+  it("같은 타입의 사라진 것과 생긴 것이 하나씩이면 후보로 알린다", () => {
+    expect(pair("rename").diff.renames).toEqual([
+      { kind: "column", table: { schema: "public", name: "people" }, from: "full_name", to: "display_name" },
+      { kind: "table", table: { schema: "public", name: "old_logs" }, from: "old_logs", to: "new_logs" },
+    ]);
+  });
+
+  it("같은 타입의 사라진 컬럼이 둘이면 짐작하지 않는다", () => {
+    const before = snap("Table t {\n  id int [pk]\n  a int\n  b int\n}");
+    const after = snap("Table t {\n  id int [pk]\n  c int\n}");
+    expect(diffSchemas(before, after).renames).toEqual([]);
+  });
+
+  it("후보는 실행하지 않는 주석이다", () => {
+    for (const d of DIALECTS) {
+      const sql = sqlOf("rename", d, true);
+      expect(sql).toMatch(/^-- 이름을 바꾼 것이라면/m);
+      expect(live(sql)).not.toMatch(/RENAME|sp_rename/);
+    }
+  });
+});
+
+describe("딸린 제약 넓히기", () => {
+  it("타입이 바뀌는 컬럼의 기본키·유니크·인덱스·외래키를 지우고 다시 만든다", () => {
+    const changes = pair("type-with-keys").diff.changes;
+    const on = (op: Change["op"], table: string) =>
+      changes.filter((c) => c.op === op && ("table" in c ? ("id" in c.table ? c.table.id.name : c.table.name) === table : "fk" in c && c.fk.table.name === table));
+    expect(on("dropPrimaryKey", "parents")).toHaveLength(1);
+    expect(on("addPrimaryKey", "parents")).toHaveLength(1);
+    expect(on("dropIndex", "parents")).toHaveLength(1); // code 유니크
+    expect(on("dropIndex", "children")).toHaveLength(1); // parent_id 인덱스
+    expect(on("dropForeignKey", "children")).toHaveLength(2);
+    expect(on("addForeignKey", "children")).toHaveLength(2);
+  });
+
+  it("지우는 유니크를 참조하는 외래키도 다시 만든다", () => {
+    const changes = pair("fk-to-changed-unique").diff.changes;
+    expect(opsOf(changes)).toEqual(expect.arrayContaining(["dropIndex", "addIndex", "dropForeignKey", "addForeignKey"]));
+    expect(changes.find((c) => c.op === "dropForeignKey")?.becauseOf).toBeUndefined();
+  });
+
+  it("NULL 허용만 바뀌는 컬럼의 키·CHECK는 SQL Server에서만 지우고 다시 만든다", () => {
+    const forAlter = pair("null-on-keyed").diff.changes.filter((c) => c.forAlterColumn);
+    expect(opsOf(forAlter)).toEqual(expect.arrayContaining(["dropIndex", "addIndex", "dropForeignKey", "addForeignKey", "replaceUnnamedChecks"]));
+    expect(sqlOf("null-on-keyed", "mssql")).toMatch(/DROP INDEX|DROP CONSTRAINT/);
+    for (const d of ["postgres", "mysql", "oracle"] as const) expect(live(sqlOf("null-on-keyed", d))).not.toMatch(/DROP|ADD (UNIQUE|FOREIGN|CHECK)|CREATE INDEX/);
+  });
+});
+
+describe("데이터를 잃는 문", () => {
+  it.each(DIALECTS)("%s: 컬럼·표 지우기는 번호 붙은 주석이고, includeDestructive일 때만 실행된다", (d) => {
+    for (const name of ["drop-column", "drop-table"]) {
+      const sql = sqlOf(name, d);
+      expect(live(sql)).not.toMatch(/DROP (COLUMN|TABLE)/);
+      expect(sql).toMatch(/^-- \[\d+\] .*DROP (COLUMN|TABLE)/m);
+      expect(sql).toMatch(/^-- \[\d+\] \(지움\) .*아래 \[\d+\] 주석을 풀어야 실행됩니다\.$/m);
+      expect(live(sqlOf(name, d, true))).toMatch(/DROP (COLUMN|TABLE)/);
+    }
+  });
+
+  it.each(DIALECTS)("%s: 지워지는 컬럼에 딸린 인덱스·유니크 지우기는 그 컬럼과 같은 번호의 주석이다", (d) => {
+    const sql = sqlOf("drop-column-named", d);
+    const legacy = warningNumber(sql, "컬럼 users.legacy를 지웁니다");
+    const code = warningNumber(sql, "컬럼 users.code를 지웁니다");
+    expect(bodyLines(sql, "users_legacy").every((l) => l.startsWith(`-- [${legacy}] `))).toBe(true);
+    expect(bodyLines(sql, "users_email_legacy").every((l) => l.startsWith(`-- [${legacy}] `))).toBe(true);
+    expect(bodyLines(sql, "code").length).toBeGreaterThan(0);
+    expect(bodyLines(sql, "code").every((l) => l.startsWith(`-- [${code}] `))).toBe(true);
+  });
+
+  it.each(DIALECTS)("%s: 지워지는 컬럼을 쓰던 이름 없는 CHECK 바꾸기는 그 컬럼의 주석이다", (d) => {
+    const sql = sqlOf(d === "mysql" ? "check-drop-column-plain" : "check-drop-column", d);
+    const old = warningNumber(sql, "컬럼 t.old를 지웁니다");
+    expect(live(sql).trim()).toBe("");
+    expect(bodyLines(sql, "CHECK").every((l) => l.startsWith(`-- [${old}] `))).toBe(true);
+  });
+
+  it("식이 컬럼을 쓰는지는 대소문자를 가리지 않고, 따옴표로 감싼 공백 있는 이름도 본다", () => {
+    expect(mentions("PRICE > 0", "price")).toBe(true);
+    expect(mentions('"unit price" > 0', "unit price")).toBe(true);
+    expect(mentions("[unit price] > 0", "unit price")).toBe(true);
+    expect(mentions("a_b > 0", "a")).toBe(false);
+  });
+
+  it.each([
+    ["postgres", "drop-column-held"],
+    ["mysql", "drop-column-held"],
+    ["mssql", "drop-column-held"],
+    ["postgres", "drop-column-held-quoted"],
+    ["mssql", "drop-column-held-quoted"],
+    ["oracle", "drop-column-held-quoted"],
+  ] as const)("%s %s: 지워지는 컬럼을 쓰던 것은 같은 이름으로 다시 정의해도 지우기와 만들기가 모두 그 컬럼의 주석이다", (d, name) => {
+    const sql = sqlOf(name, d);
+    const b = warningNumber(sql, "컬럼 t.b를 지웁니다");
+    const price = warningNumber(sql, "price를 지웁니다");
+    // PostgreSQL의 이름 없는 CHECK 바꾸기는 남길 이름 목록에 ck_ab를 쓴다. 지우기·만들기 문만 본다
+    const statements = (word: string) => bodyLines(sql, word).filter((l) => /^(-- \[\d+\] )?(DROP INDEX|CREATE UNIQUE INDEX|ALTER TABLE \S+ (DROP|ADD))/.test(l));
+    for (const word of ["uq_ab", "ck_ab"]) {
+      expect(statements(word).length, word).toBe(2);
+      expect(statements(word).every((l) => l.startsWith(`-- [${b}] `))).toBe(true);
+    }
+    expect(statements("ck_price")).toHaveLength(1);
+    expect(statements("ck_price")[0]).toMatch(new RegExp(`^-- \\[${price}\\] `));
+    expect(live(sqlOf(name, d, true))).toMatch(/uq_ab/);
+  });
+
+  it.each(["mssql", "oracle"] as const)("%s: enum 컬럼을 지우면서 이름 없는 CHECK를 바꾸면 CHECK 묶음 전체가 그 컬럼의 주석이다", (d) => {
+    const sql = sqlOf("drop-column-held-quoted", d);
+    const status = warningNumber(sql, "컬럼 t.status를 지웁니다");
+    expect(bodyLines(sql, '"n" > 1').every((l) => l.startsWith(`-- [${status}] `))).toBe(true);
+    expect(live(sql).trim()).toBe("");
+  });
+
+  it("PostgreSQL: 지워지는 컬럼을 식으로 쓰는 인덱스 지우기는 그 컬럼의 주석이다", () => {
+    const sql = sqlOf("drop-column-expr-index", "postgres");
+    const email = warningNumber(sql, "컬럼 users.email를 지웁니다");
+    expect(bodyLines(sql, "ix_lower")).toEqual([`-- [${email}] DROP INDEX "ix_lower";`]);
+  });
+
+  it("enum 값 빼기는 PostgreSQL에서 지원하지 않는 변경이고, 다른 방언에서는 주석이다", () => {
+    const pg = sqlOf("enum-narrow", "postgres");
+    expect(pg).toMatch(/^-- \[\d+\] \(지원하지 않음\) PostgreSQL은 enum s의 값을/m);
+    expect(live(pg).trim()).toBe("");
+    for (const d of ["mysql", "mssql", "oracle"] as const) {
+      const sql = sqlOf("enum-narrow", d);
+      expect(sql).toMatch(/^-- \[\d+\] \(지움\) .*enum/im);
+      expect(live(sql).trim()).toBe("");
+      expect(live(sqlOf("enum-narrow", d, true)).trim()).not.toBe("");
+    }
+  });
+});
+
+describe("지원하지 않는 변경", () => {
+  it("SQL Server·Oracle에서 있는 컬럼을 자동 증가로 바꾸면 경고만 낸다", () => {
+    for (const d of ["mssql", "oracle"] as const) {
+      const sql = sqlOf("increment-add", d, true);
+      expect(sql).toMatch(/\(지원하지 않음\)/);
+      expect(live(sql).trim()).toBe("");
+    }
+    expect(live(sqlOf("increment-add", "postgres"))).toContain("ADD GENERATED BY DEFAULT AS IDENTITY");
+  });
+
+  it("Oracle은 이름 없는 일반 인덱스를 만들지 않고 경고한다", () => {
+    const sql = sqlOf("index", "oracle", true);
+    expect(sql).toMatch(/\(지원하지 않음\) Oracle은 이름 없는 인덱스를 만들지 못합니다/);
+  });
+});
+
+describe("PostgreSQL 타입 바꾸기", () => {
+  const t = (type: string) => `Table t {\n  id int [pk]\n  s ${type}\n}\n`;
+  const alter = (from: string, to: string) => live(sqlFrom(t(from), t(to), "postgres")).match(/ALTER COLUMN "s" TYPE .*;/)![0];
+
+  it("길이만 줄이면 USING 없이 바꿔, 넘치는 값에서 실패하게 한다", () => {
+    expect(alter("varchar(100)", "varchar(5)")).toBe('ALTER COLUMN "s" TYPE varchar(5);');
+  });
+
+  it("다른 타입에서 바꾸면 길이를 뺀 타입으로 캐스트한다. 새 길이로 캐스트하면 긴 값이 오류 없이 잘린다", () => {
+    expect(alter("text", "varchar(5)")).toBe('ALTER COLUMN "s" TYPE varchar(5) USING "s"::varchar;');
+    expect(alter("int", "decimal(10,2)")).toBe('ALTER COLUMN "s" TYPE decimal(10,2) USING "s"::decimal;');
+    expect(alter("text", "char(5)")).toBe('ALTER COLUMN "s" TYPE char(5) USING "s"::text;');
+  });
+});
+
+describe("이름과 식의 인용", () => {
+  it("PostgreSQL DO 블록은 본문에 없는 달러 인용 표시를 쓰고, RAISE 문구의 따옴표와 %를 풀어 쓴다", () => {
+    const sql = sqlFrom(`Table "a$$b" {\n  id int [pk]\n  "it's%" int [unique]\n}\n`, `Table "a$$b" {\n  id int [pk]\n  "it's%" int\n}\n`, "postgres");
+    expect(sql).toMatch(/^DO \$daedalus1\$$/m);
+    expect(sql).toMatch(/END \$daedalus1\$;$/m);
+    expect(sql).toContain(`it''s%%`);
+  });
+
+  it.each(DIALECTS)("%s: 여러 줄 식이 경고와 주석을 끝내지 않는다", (d) => {
+    const before = "Table t {\n  id int [pk]\n  a int\n  b int\n\n  checks {\n    `a > 0 AND\r\nb > 0` [name: 'ck']\n  }\n}\n";
+    const after = "Table t {\n  id int [pk]\n  a int\n\n  checks {\n    `a >\r0` [name: 'ck']\n  }\n  indexes {\n    `(a\n+ 1)` [unique, name: 'ix']\n  }\n}\n";
+    const sql = sqlFrom(before, after, d);
+    expect(warningSection(sql).every((l) => l.startsWith("--"))).toBe(true);
+    const held = sql.split(/\r\n|\r|\n/).filter((l) => /^\s*0\)/.test(l) || /^-- \[\d+\] .*0\)/.test(l));
+    expect(held.length).toBeGreaterThan(0);
+    expect(held.every((l) => l.startsWith("-- ["))).toBe(true);
+  });
+
+  it("Oracle은 &가 있으면 SQL*Plus가 값을 묻지 않게 맨 앞에 SET DEFINE OFF를 둔다", () => {
+    const plain = "Table t {\n  id int [pk]\n}\n";
+    expect(sqlFrom(plain, "Table t [note: 'R&D'] {\n  id int [pk]\n}\n", "oracle").split("\n")[0]).toBe("SET DEFINE OFF");
+    expect(sqlFrom(plain, "Table t [note: 'RD'] {\n  id int [pk]\n}\n", "oracle").split("\n")[0]).not.toBe("SET DEFINE OFF");
+  });
+});
+
+describe("문서 형태", () => {
+  it("머리말에 원본·기준·방언·트랜잭션 안내를 쓰고, 경고는 지움→이름 바꾸기→지원하지 않음→실패할 수 있음 순서다", () => {
+    const sql = sqlOf("rename", "postgres");
+    expect(sql.split("\n").slice(0, 5)).toEqual([
+      "-- Daedalus 마이그레이션 SQL (PostgreSQL)",
+      "-- 원본: 지금.dbml",
+      "-- 기준: 파일 기준.dbml",
+      "-- 만든 시각: 2026-12-15T00:00:00Z",
+      expect.stringMatching(/^-- 트랜잭션으로 감싸지 않았습니다/),
+    ]);
+    const kinds = sql
+      .split("\n")
+      .filter((l) => /^-- \[\d+\] \(/.test(l))
+      .map((l) => /\((.+?)\)/.exec(l)![1]);
+    expect(kinds).toEqual(["지움", "지움", "이름 바꾸기 후보", "이름 바꾸기 후보"]);
+  });
+});

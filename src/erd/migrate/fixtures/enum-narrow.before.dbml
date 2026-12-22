@@ -1,0 +1,10 @@
+Enum s {
+  a
+  b
+  c
+}
+
+Table t {
+  id int [pk]
+  v s
+}

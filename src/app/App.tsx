@@ -1,0 +1,276 @@
+// 작업 폴더, 사이드바, 탭, 종료 경로 (DESIGN 4.3·8.2·8.3).
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { api, type DocKind, type Listing, type Workspace } from "../api";
+import { boardText } from "../board/boardFile";
+import { relinkBoards } from "../board/syncBoard";
+import { sqlToDbml, type SqlSource } from "../erd/exportErd";
+import { DocumentPane } from "./DocumentPane";
+import { Sidebar } from "./Sidebar";
+import { Tabs } from "./Tabs";
+import { affectedTabs } from "./fileOps";
+import { checkAllDocs, flushAll, flushTab, freezeTabs, isTabUnsaved, thawTabs, unsavedTabs } from "./useDocument";
+
+const NEW_DOC: Record<DocKind, { ext: string; text: string }> = {
+  erd: { ext: ".dbml", text: "" },
+  board: { ext: ".excalidraw", text: boardText() },
+  drawio: {
+    ext: ".drawio",
+    // diagrams.net이 새로 만드는 빈 그림과 같은 구조다. 빈 파일보다 다른 도구에서도 바로 열린다.
+    text: '<mxfile><diagram name="Page-1" id="page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel></diagram></mxfile>\n',
+  },
+};
+
+export default function App() {
+  const [workspace, setWorkspace] = useState<Workspace | null | undefined>(undefined); // undefined: 복원 중
+  const [listing, setListing] = useState<Listing>({ docs: [], folders: [] });
+  const [tabs, setTabs] = useState<string[]>([]);
+  const [active, setActive] = useState<string | null>(null);
+  const relocating = useRef(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const report = useCallback((e: unknown) => setNotice(String(e)), []);
+
+  // 알림은 잠시 뒤 스스로 사라진다. 원인을 해결한 뒤에도 남아 오해를 주지 않게 한다.
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 8000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const refreshDocs = useCallback(() => api.listDocs().then(setListing, report), [report]);
+
+  /** 열린 문서를 모두 저장한다. 충돌 등으로 남은 내용이 있으면 그 탭을 보여 주고 false. */
+  const saveAll = useCallback(async () => {
+    await flushAll();
+    const unsaved = unsavedTabs();
+    if (unsaved.length === 0) return true;
+    setActive(unsaved[0]);
+    setNotice("저장하지 못한 문서가 있습니다. 그 문서의 배너에서 먼저 정리해 주세요.");
+    return false;
+  }, []);
+
+  useEffect(() => {
+    api.restoreWorkspace().then((restored) => {
+      setWorkspace(restored);
+      if (restored) void refreshDocs();
+    }, (e) => {
+      setWorkspace(null);
+      report(e);
+    });
+  }, [refreshDocs, report]);
+
+  // 창 닫기 버튼과 직접 만든 Quit 메뉴 (8.3). 저장하지 못한 내용이 있으면 종료하지 않는다.
+  useEffect(() => {
+    const closing = getCurrentWindow().onCloseRequested(async (event) => {
+      if (!(await saveAll())) event.preventDefault();
+    });
+    const quitting = listen("flush-and-quit", async () => {
+      // 받자마자 응답해 5초 강제 종료를 끈다. 강제 종료는 프런트엔드가 응답하지 못할 때만 돈다(오래 걸리는 저장을 끊지 않게).
+      await api.cancelQuit();
+      if (await saveAll()) await api.quit();
+    });
+    return () => void Promise.all([closing, quitting]).then((unlisten) => unlisten.forEach((u) => u()));
+  }, [saveAll]);
+
+  // 창이 다시 포커스를 받으면 앱 밖의 변경을 확인한다 (8.2).
+  useEffect(() => {
+    if (!workspace) return;
+    const focusing = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (!focused) return;
+      void refreshDocs();
+      checkAllDocs();
+    });
+    return () => void focusing.then((u) => u());
+  }, [workspace, refreshDocs]);
+
+  async function openFolder() {
+    if (!(await saveAll())) return;
+    // 탭을 먼저 닫는다. 열린 문서가 새 폴더의 같은 상대 경로에 저장되는 일을 막는다.
+    setTabs([]);
+    setActive(null);
+    const picked = await api.pickWorkspace().catch((e) => (report(e), null));
+    if (!picked) return;
+    setWorkspace(picked);
+    setListing({ docs: [], folders: [] });
+    setNotice(null);
+    await refreshDocs();
+  }
+
+  function openDoc(path: string) {
+    setTabs((open) => (open.includes(path) ? open : [...open, path]));
+    setActive(path);
+  }
+
+  async function closeTab(path: string) {
+    await flushTab(path);
+    if (isTabUnsaved(path)) {
+      setActive(path); // 배너가 보이는 탭에 머문다
+      return;
+    }
+    setTabs((open) => open.filter((p) => p !== path));
+  }
+
+  /** 새 문서를 만들어 연다. 있는 파일은 덮어쓰지 않는다. numbered면 "이름 2", "이름 3"…으로 비어 있는 이름을 찾는다. */
+  async function createDoc(kind: DocKind, name: string, text = NEW_DOC[kind].text, numbered = false) {
+    let path = "";
+    for (let n = 1; ; n++) {
+      path = (n === 1 ? name : `${name} ${n}`) + NEW_DOC[kind].ext;
+      try {
+        const result = await api.saveDoc(path, text, null);
+        if (result.status === "saved") break;
+      } catch (e) {
+        report(e);
+        return false;
+      }
+      if (!numbered || n >= 100) {
+        setNotice(`${path} 파일이 이미 있습니다.`);
+        return false;
+      }
+    }
+    setNotice(null);
+    await refreshDocs();
+    openDoc(path);
+    return true;
+  }
+
+  /**
+   * 옮기기·삭제 순서 (DESIGN 26.1): 영향받는 탭을 저장하고 멈춘다 → Rust 명령 → 성공하면 탭을 새 경로로 바꾸거나 닫는다.
+   * 멈춘 옛 문서는 언마운트될 때까지 저장하지 않아, 옛 경로에 파일이 되살아나지 않는다. 실패하면 다시 푼다.
+   */
+  async function relocate(open: string[], run: () => Promise<void>, after: (open: string[]) => void) {
+    if (relocating.current) return false; // 겹친 호출이 실패하며 앞 호출이 멈춘 옛 문서를 풀지 않게 한다
+    relocating.current = true;
+    try {
+      const blocked = await freezeTabs(open);
+      if (blocked !== null) {
+        setActive(blocked);
+        setNotice("저장하지 못한 내용이 있어 멈췄습니다. 그 문서의 배너에서 먼저 정리해 주세요.");
+        return false;
+      }
+      try {
+        await run();
+      } catch (e) {
+        thawTabs(open);
+        report(e);
+        void refreshDocs(); // 휴지통 부분 실패처럼 디스크가 이미 바뀌었을 수 있다
+        return false;
+      }
+      after(open);
+      setNotice(null);
+      await refreshDocs();
+      return true;
+    } finally {
+      relocating.current = false;
+    }
+  }
+
+  // shortcut: 경로가 키라 이름을 바꾸면 편집기를 다시 마운트해 실행 취소 기록이 사라진다, DocController가 경로를 바꿔 들게 하면 남는다
+  async function moveDoc(from: string, to: string) {
+    if (tabs.includes(to)) {
+      setNotice(`${to}가 이미 탭에 열려 있습니다. 그 탭을 닫고 다시 해 주세요.`);
+      return false;
+    }
+    const moved = await relocate(affectedTabs(tabs, from, false), () => api.moveDoc(from, to), () => {
+      setTabs((open) => open.map((p) => (p === from ? to : p)));
+      setActive((a) => (a === from ? to : a));
+    });
+    // 보드의 연결 표시는 원본 ERD의 경로를 담는다. ERD를 옮기면 작업 폴더의 보드도 고친다 (DESIGN 26.3)
+    if (moved && from.endsWith(".dbml")) {
+      // 고치는 동안 다른 옮기기를 막는다. A→B를 고치는 중에 B→C로 옮기면 아직 A인 보드를 놓친다
+      relocating.current = true;
+      try {
+        const boards = (await api.listDocs()).docs.filter((d) => d.kind === "board").map((d) => d.path);
+        const skipped = await relinkBoards(boards, tabs, from, to);
+        if (skipped.length > 0) setNotice(`보드 ${skipped.length}개의 ERD 연결을 고치지 못했습니다(${skipped.join(", ")}). 그 보드에서 "다시 고르기"로 이어 주세요.`);
+      } catch (e) {
+        report(e);
+      } finally {
+        relocating.current = false;
+      }
+    }
+    return moved;
+  }
+
+  function trashItem(path: string, isFolder: boolean) {
+    return relocate(affectedTabs(tabs, path, isFolder), () => api.trash(path), (closed) =>
+      setTabs((open) => open.filter((p) => !closed.includes(p))),
+    );
+  }
+
+  async function createFolder(path: string) {
+    try {
+      await api.createFolder(path);
+    } catch (e) {
+      report(e);
+      return false;
+    }
+    await refreshDocs();
+    return true;
+  }
+
+  /** SQL을 DBML로 바꿔 새 문서로 만든다. 열린 문서는 건드리지 않는다 (DESIGN 9). */
+  async function importSql(sql: string, source: SqlSource, name: string) {
+    let dbml: string;
+    try {
+      dbml = await sqlToDbml(sql, source);
+    } catch (e) {
+      setNotice(`SQL을 읽지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
+    return createDoc("erd", name, dbml);
+  }
+
+  // 닫힌 탭을 가리키면 마지막 탭을 보여 준다.
+  const shown = active !== null && tabs.includes(active) ? active : (tabs[tabs.length - 1] ?? null);
+
+  if (workspace === undefined) return null;
+  if (workspace === null) {
+    return (
+      <main className="welcome">
+        <h1>Daedalus</h1>
+        <p>ERD와 화이트보드 파일을 둘 작업 폴더를 열어 주세요.</p>
+        <button onClick={() => void openFolder()}>폴더 열기</button>
+        {notice && <p className="notice">{notice}</p>}
+      </main>
+    );
+  }
+
+  return (
+    <div className="layout">
+      <Sidebar
+        key={workspace.root} // 확인 창·선택 폴더 같은 상대 경로 상태를 새 작업 폴더로 넘기지 않는다
+        workspace={workspace}
+        listing={listing}
+        active={shown}
+        onOpenFolder={() => void openFolder()}
+        onOpen={openDoc}
+        onCreate={createDoc}
+        onPickSql={() => api.importSqlFile().catch((e) => (report(e), null))}
+        onImportSql={importSql}
+        onCreateFolder={createFolder}
+        onMove={moveDoc}
+        onTrash={trashItem}
+        onFolderContents={(path) => api.folderContents(path).catch((e) => (report(e), null))}
+      />
+      <main className="main">
+        {notice && (
+          <div className="notice" role="status">
+            {notice}
+            <button aria-label="알림 닫기" onClick={() => setNotice(null)}>
+              ×
+            </button>
+          </div>
+        )}
+        <Tabs tabs={tabs} active={shown} onSelect={setActive} onClose={(path) => void closeTab(path)} />
+        {/* 보이지 않는 탭도 마운트해 둔다. 그 탭의 대기 중인 저장이 계속 돈다. */}
+        {tabs.map((path) => (
+          <section key={path} className="tab-panel" hidden={path !== shown}>
+            <DocumentPane path={path} active={path === shown} onCreateBoard={(name, text) => createDoc("board", name, text, true)} />
+          </section>
+        ))}
+        {tabs.length === 0 && <p className="pane-message">왼쪽에서 문서를 고르세요.</p>}
+      </main>
+    </div>
+  );
+}

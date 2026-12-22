@@ -1,0 +1,136 @@
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  font-size: 14px;
+  color: #1f2328;
+  background: #ffffff;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+/* Excalidraw 안의 버튼·select는 자기 스타일을 쓴다. :where로 감싸 우선순위는 그대로 둔다. */
+button:where(:not(.excalidraw *)) {
+  font: inherit;
+  border: 1px solid #d0d7de;
+  background: #f6f8fa;
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+button:where(:not(.excalidraw *)):hover { background: #eef1f4; }
+button:where(:not(.excalidraw *)):disabled { opacity: 0.5; cursor: default; }
+select:where(:not(.excalidraw *)) { font: inherit; padding: 3px 6px; border: 1px solid #d0d7de; border-radius: 6px; background: #ffffff; }
+
+.welcome { height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+.welcome h1 { margin: 0; }
+
+.layout { display: grid; grid-template-columns: 260px 1fr; height: 100vh; }
+.sidebar { border-right: 1px solid #d0d7de; background: #f6f8fa; display: flex; flex-direction: column; min-height: 0; }
+.sidebar-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; }
+.sidebar-header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px; }
+.new-doc { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 8px; }
+.new-doc .hint { color: #656d76; font-size: 12px; }
+.new-doc input { width: 100%; font: inherit; padding: 4px 8px; border: 1px solid #0969da; border-radius: 6px; }
+.form-error { color: #cf222e; font-size: 12px; margin: 0; padding: 0 12px 8px; }
+.doc-list { list-style: none; margin: 0; padding: 0 6px 24px; overflow: auto; flex: 1; border: 1px dashed transparent; }
+.doc-list ul { list-style: none; margin: 0; padding: 0; }
+.doc-list.drop, .row.drop { background: #ddf4ff; border-color: #0969da; }
+.row { display: flex; align-items: center; border-radius: 6px; border: 1px dashed transparent; user-select: none; }
+.row.dragging { opacity: 0.5; }
+.row:hover { background: #eaeef2; }
+.row.active { background: #ddf4ff; }
+.row.selected > .row-main { font-weight: 600; }
+.row button { border: none; background: none; }
+.row-main { flex: 1; min-width: 0; text-align: left; padding: 5px 6px; display: flex; gap: 6px; align-items: center; word-break: break-all; }
+.twisty { width: 10px; color: #656d76; flex: none; }
+.more { flex: none; padding: 2px 6px; color: #8c959f; } /* 늘 보인다. 마우스를 올려야 보이면 키보드·화면 제어로 메뉴를 열 수 없다 */
+.row:hover .more { color: #1f2328; }
+.rename { flex: 1; display: flex; align-items: center; gap: 4px; padding: 2px 6px; }
+.rename input { flex: 1; min-width: 0; font: inherit; padding: 2px 6px; border: 1px solid #0969da; border-radius: 6px; }
+.rename .hint { color: #656d76; font-size: 12px; }
+.doc-list .empty { color: #656d76; padding: 6px; }
+.menu-backdrop { position: fixed; inset: 0; z-index: 20; }
+.menu { position: fixed; display: flex; flex-direction: column; min-width: 160px; padding: 4px; background: #ffffff; border: 1px solid #d0d7de; border-radius: 8px; box-shadow: 0 8px 24px rgba(140, 149, 159, 0.3); }
+.menu button { border: none; background: none; text-align: left; }
+.menu button:hover { background: #eaeef2; }
+.danger { color: #cf222e; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 30; background: rgba(31, 35, 40, 0.3); display: flex; align-items: center; justify-content: center; }
+.modal { width: 380px; background: #ffffff; border-radius: 10px; padding: 16px 20px; box-shadow: 0 12px 32px rgba(31, 35, 40, 0.25); }
+.modal h2 { font-size: 16px; margin: 0 0 8px; }
+.modal-path { font-family: ui-monospace, monospace; word-break: break-all; background: #f6f8fa; padding: 4px 8px; border-radius: 6px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.kind { font-size: 11px; border-radius: 4px; padding: 0 4px; flex: none; }
+.kind.erd { background: #dafbe1; color: #1a7f37; }
+.kind.board { background: #fbefff; color: #8250df; }
+.kind.drawio { background: #fff1e5; color: #bc4c00; }
+
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: #fff8c5; border-bottom: 1px solid #d4a72c; padding: 6px 12px; }
+.notice button { border: none; background: none; }
+.tabs { display: flex; border-bottom: 1px solid #d0d7de; background: #f6f8fa; overflow-x: auto; flex: none; }
+.tab { display: flex; align-items: center; border-right: 1px solid #d0d7de; }
+.tab.active { background: #ffffff; }
+.tab button { border: none; background: none; border-radius: 0; }
+.tab-close { color: #656d76; }
+.tab-panel { flex: 1; min-height: 0; display: flex; }
+.tab-panel[hidden] { display: none; }
+
+.pane { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.pane-message { color: #656d76; padding: 16px; }
+.pane-message.error { color: #cf222e; }
+.banner { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid; }
+.banner span { flex: 1; }
+.banner.conflict { background: #fff1e5; border-color: #fb8f44; }
+.banner.error { background: #ffebe9; border-color: #ff8182; }
+.board-editor { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.board-canvas { flex: 1; min-height: 0; position: relative; }
+.board-canvas > .excalidraw { position: absolute; inset: 0; }
+.drawio-editor { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.drawio-frame { flex: 1; min-height: 0; width: 100%; border: 0; }
+
+.erd-editor { flex: 1; display: grid; grid-template-columns: minmax(280px, 38%) 1fr; min-height: 0; }
+.erd-text { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid #d0d7de; }
+.dbml-editor { flex: 1; min-height: 0; }
+.dbml-editor .cm-editor { height: 100%; font-size: 13px; }
+.dbml-editor .cm-editor.cm-focused { outline: none; }
+.erd-diagnostics { flex: none; padding: 6px 12px; background: #ffebe9; color: #cf222e; border-top: 1px solid #ff8182; font-size: 12px; }
+.erd-diagram { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.erd-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #d0d7de; }
+.erd-toolbar button { white-space: nowrap; } /* 좁으면 글자를 쪼개지 않고 버튼을 다음 줄로 보낸다 */
+.erd-stats { color: #656d76; font-size: 12px; }
+.erd-stale { color: #9a6700; font-size: 12px; }
+.erd-export { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.erd-note { flex: none; margin: 0; padding: 4px 10px; font-size: 12px; color: #1a7f37; border-bottom: 1px solid #d0d7de; overflow-wrap: anywhere; }
+.erd-note.error { color: #cf222e; }
+.board-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.board-sync .error { color: #cf222e; }
+.board-sync-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: #cf222e; vertical-align: middle; }
+.erd-diagram .react-flow { flex: 1; }
+.erd-diagram .react-flow__controls-button { padding: 4px; border: none; border-bottom: 1px solid #eaeef2; border-radius: 0; background: #fefefe; } /* 전역 button 스타일을 되돌린다 */
+
+/* 테이블 노드. 크기는 layout.ts의 estimateSize와 맞춘다(머리글 32px, 행 24px). */
+.erd-table { background: #fff; border: 1px solid #8c959f; border-radius: 6px; overflow: hidden; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; min-width: 180px; }
+.erd-table-name { height: 32px; line-height: 32px; padding: 0 10px; background: #e7ecf0; font-weight: 600; white-space: nowrap; }
+.erd-column { position: relative; display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; height: 24px; padding: 0 10px; border-top: 1px solid #eaeef2; white-space: nowrap; }
+.erd-column-name.pk { font-weight: 700; }
+.erd-column-type { color: #656d76; }
+.erd-column-flags { color: #8250df; font-size: 10px; }
+.erd-table .react-flow__handle { opacity: 0; width: 6px; height: 6px; min-width: 0; min-height: 0; }
+.erd-cardinality { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #57606a; }
+/* 그룹 상자: 바탕은 포인터를 받지 않아 그 위에서도 화면을 옮길 수 있다. 끌기는 이름표로만 한다 (DESIGN 26.2) */
+.erd-diagram .react-flow__node-tableGroup { pointer-events: none !important; }
+.erd-group { position: relative; width: 100%; height: 100%; box-sizing: border-box; border: 2px solid; border-radius: 8px; }
+.erd-group-fill { position: absolute; inset: 0; border-radius: 6px; opacity: 0.12; }
+.erd-group-label { position: relative; display: inline-block; height: 26px; line-height: 26px; padding: 0 10px; border-radius: 5px 0 6px 0; color: #fff; font: 600 12px system-ui, sans-serif; white-space: nowrap; pointer-events: auto; cursor: grab; }
+.erd-sticky { width: 100%; height: 100%; box-sizing: border-box; padding: 8px 10px; overflow: auto; background: #fff8c5; border: 1px solid rgba(31, 35, 40, 0.2); border-radius: 4px; color: #1f2328; font: 12px/1.5 system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.erd-sticky.plain { background: transparent; border-color: #8c959f; }
+.modal.migration { width: min(960px, 92vw); max-height: 88vh; display: flex; flex-direction: column; }
+.migration-body { display: flex; gap: 12px; min-height: 0; flex: 1; }
+.migration-bases { width: 320px; flex: none; overflow: auto; font-size: 13px; }
+.migration-bases fieldset { border: 1px solid #d0d7de; border-radius: 6px; margin: 0 0 8px; padding: 4px 8px; }
+.migration-bases ul { list-style: none; margin: 0; padding: 0; }
+.migration-bases li label { display: block; padding: 2px 0; overflow-wrap: anywhere; }
+.migration-off, .migration-date { color: #656d76; }
+.migration-output { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.migration-output select { align-self: flex-start; }
+.migration-sql { flex: 1; min-height: 320px; margin: 0; padding: 8px; overflow: auto; background: #f6f8fa; border-radius: 6px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; user-select: text; }

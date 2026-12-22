@@ -1,0 +1,13 @@
+Table t [note: 'new'] {
+  id int [pk]
+  a int
+  b int [note: 'b new']
+}
+
+Table v {
+  id int [pk]
+}
+
+Table u [note: 'u note'] {
+  id int [pk]
+}

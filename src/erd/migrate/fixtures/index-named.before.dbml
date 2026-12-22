@@ -1,0 +1,12 @@
+Table t {
+  id int [pk]
+  a int
+  b varchar(20)
+  c int
+
+  indexes {
+    a [name: 'idx_a']
+    (b, c) [name: 'idx_bc']
+    c [unique, name: 'idx_c_u']
+  }
+}

@@ -1,0 +1,8 @@
+Table users {
+  id int [pk]
+  name varchar(50)
+  email varchar(100)
+  age int [not null, default: 0]
+  nick varchar(30) [note: '별명']
+  score decimal(5,1) [default: 1.5]
+}

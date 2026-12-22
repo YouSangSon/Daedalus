@@ -1,0 +1,11 @@
+Table users {
+  id int [pk]
+  email varchar(100) [unique]
+  legacy int
+  code varchar(10) [unique]
+
+  indexes {
+    legacy [name: 'users_legacy']
+    (email, legacy) [name: 'users_email_legacy']
+  }
+}

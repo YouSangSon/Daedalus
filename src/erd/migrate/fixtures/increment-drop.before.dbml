@@ -1,0 +1,4 @@
+Table logs {
+  id int [pk, increment]
+  msg varchar(50)
+}

@@ -1,0 +1,6 @@
+// dialects: postgres mysql mssql
+// Oracle은 이름 없는 CREATE INDEX를 받지 않아 내보내기 SQL부터 실패한다. 이름을 붙인 drop-column-named가 Oracle을 맡는다
+Table users {
+  id int [pk]
+  email varchar(100) [unique]
+}

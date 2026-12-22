@@ -1,0 +1,60 @@
+// Rust 명령을 타입으로 감싼 유일한 모듈 (DESIGN 6·7.1).
+import { invoke } from "@tauri-apps/api/core";
+
+export interface Workspace {
+  root: string;
+  name: string;
+}
+export type DocKind = "erd" | "board" | "drawio";
+export interface DocEntry {
+  path: string;
+  kind: DocKind;
+}
+export interface Listing {
+  docs: DocEntry[];
+  folders: string[]; // 문서가 든 폴더와 빈 폴더 (DESIGN 26.1)
+}
+export interface FolderContents {
+  docs: number;
+  others: number;
+  capped: boolean; // 1만 개에서 세기를 멈춤
+}
+export interface DocSnapshot {
+  text: string;
+  version: string;
+}
+export interface ImportedFile {
+  name: string; // 확장자를 뺀 파일 이름
+  text: string;
+}
+export type SaveResult =
+  | { status: "saved"; version: string }
+  | { status: "conflict"; diskVersion: string | null };
+export interface Commit {
+  hash: string;
+  date: string; // ISO 8601
+  subject: string;
+}
+// 저장소가 아니거나 git이 없으면 Git 기준을 끈다 (DESIGN 26.4)
+export type GitLog = { status: "ok"; commits: Commit[] } | { status: "notRepo" } | { status: "noGit" };
+
+export const api = {
+  restoreWorkspace: () => invoke<Workspace | null>("restore_workspace"),
+  pickWorkspace: () => invoke<Workspace | null>("pick_workspace"),
+  listDocs: () => invoke<Listing>("list_docs"),
+  createFolder: (path: string) => invoke<void>("create_folder", { path }),
+  folderContents: (path: string) => invoke<FolderContents>("folder_contents", { path }),
+  moveDoc: (from: string, to: string) => invoke<void>("move_doc", { from, to }),
+  trash: (path: string) => invoke<void>("trash", { path }),
+  readDoc: (path: string) => invoke<DocSnapshot | null>("read_doc", { path }),
+  saveDoc: (path: string, text: string, baseVersion: string | null) =>
+    invoke<SaveResult>("save_doc", { path, text, baseVersion }),
+  importSqlFile: () => invoke<ImportedFile | null>("import_sql_file"),
+  gitLog: (path: string) => invoke<GitLog>("git_log", { path }),
+  gitFile: (commit: string, path: string) => invoke<string>("git_file", { commit, path }),
+  // 큰 PNG도 JSON 숫자 배열이 되지 않게 raw 본문으로 보낸다(DESIGN 6.1). 헤더 값은 ASCII만 되므로 이름을 인코딩한다.
+  exportFile: (bytes: Uint8Array, name: string) =>
+    invoke<string | null>("export_file", bytes, { headers: { "x-name": encodeURIComponent(name) } }),
+  quit: () => invoke<void>("quit"),
+  cancelQuit: () => invoke<void>("cancel_quit"),
+};

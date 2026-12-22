@@ -1,0 +1,15 @@
+Enum status {
+  active
+  inactive
+}
+
+Enum old_kind {
+  x
+  y
+}
+
+Table t {
+  id int [pk]
+  st status
+  k old_kind
+}

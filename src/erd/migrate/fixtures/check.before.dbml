@@ -1,0 +1,13 @@
+// dialects: postgres mysql mssql
+// Oracle은 따옴표 없는 식의 컬럼 이름을 대문자로 읽어 내보내기 결과가 실패한다. check-quoted가 Oracle을 맡는다
+Table t {
+  id int [pk]
+  qty int [check: `qty >= 0`]
+  price int
+  old int [check: `old > 0`]
+
+  checks {
+    `price > 0` [name: 'price_pos']
+    `qty < 1000`
+  }
+}

@@ -1,0 +1,11 @@
+// dialects: postgres mssql oracle
+Table t {
+  id int [pk]
+  qty int [check: `"qty" >= 1`]
+  price int
+
+  checks {
+    `"price" >= 0` [name: 'price_pos']
+    `"price" < 100000` [name: 'price_max']
+  }
+}

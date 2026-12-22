@@ -1,0 +1,213 @@
+// Oracle. 타입은 DBML에 적은 그대로, enum은 nvarchar2(255) CHECK로 쓴다 (@dbml/core의 OracleExporter와 같다).
+// 이름 없는 제약은 PL/SQL 블록이 카탈로그에서 이름을 찾아 지운다. 블록은 / 줄로 끝난다(SQL*Plus·SQLcl·SQL Developer).
+import type { Change, EnumCheck } from "../diff.ts";
+import type { ColumnSnap, ForeignKeySnap, IndexSnap, TableId, TableSnap } from "../snapshot.ts";
+import { changedParts, columnText, defaultSql, dropKey, enumNarrowing, quoteString, showsSchema, tableText, type Ctx, type Dialect, type Rendered, type Stmt, type Warning } from "./dialect.ts";
+
+const q = (name: string) => `"${name.replace(/"/g, '""')}"`;
+const table = (t: TableId, ctx: Ctx) => (showsSchema(t, ctx) ? `${q(t.schema)}.${q(t.name)}` : q(t.name));
+const owner = (t: TableId, ctx: Ctx) => (showsSchema(t, ctx) ? quoteString(t.schema) : "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')");
+const inString = (sql: string) => sql.replace(/'/g, "''"); // EXECUTE IMMEDIATE 문자열 안에 넣을 SQL
+
+const typeSql = (c: ColumnSnap) => (c.enum ? "nvarchar2(255)" : c.type);
+const enumCheck = (column: string, values: string[]) => `CHECK (${q(column)} IN (${values.map(quoteString).join(", ")}))`;
+// 자동 증가 컬럼은 기본값과 NOT NULL을 쓰지 않는다(identity가 NOT NULL을 건다)
+const columnSql = (c: ColumnSnap) =>
+  `${q(c.name)} ${typeSql(c)}${c.increment ? " GENERATED AS IDENTITY" : `${defaultSql(c)}${c.notNull ? " NOT NULL" : ""}`}${c.enum ? ` ${enumCheck(c.name, c.enum.values)}` : ""}`;
+const comment = (target: string, note: string | undefined): string => `COMMENT ON ${target} IS ${quoteString(note ?? "")};`;
+const columnComment = (t: TableId, c: ColumnSnap, ctx: Ctx): Stmt => ({ step: 10, sql: comment(`COLUMN ${table(t, ctx)}.${q(c.name)}`, c.note) });
+
+/** 찾은 이름(n)으로 문을 실행한다. 찾지 못하면 무엇을 못 찾았는지 알리며 멈춘다 */
+const lookupAndRun = (select: string, run: string, what: string) => `DECLARE
+  n VARCHAR2(128);
+  o VARCHAR2(128);
+BEGIN
+  SELECT name, owner INTO n, o FROM (${select}) WHERE ROWNUM = 1;
+  ${run}
+EXCEPTION
+  WHEN NO_DATA_FOUND THEN RAISE_APPLICATION_ERROR(-20001, 'Daedalus: ${inString(what)}를 찾지 못했습니다');
+END;
+/`;
+const consColumns = (alias: string) =>
+  `(SELECT LISTAGG(cc.column_name, ',') WITHIN GROUP (ORDER BY cc.position) FROM all_cons_columns cc WHERE cc.owner = ${alias}.owner AND cc.constraint_name = ${alias}.constraint_name)`;
+const dropConstraintRun = (t: TableId, ctx: Ctx) => `EXECUTE IMMEDIATE 'ALTER TABLE ${inString(table(t, ctx))} DROP CONSTRAINT "' || n || '"';`;
+
+function dropIndex(t: TableId, i: IndexSnap, ctx: Ctx): Rendered {
+  if (i.name) return { stmts: [{ step: 2, sql: `DROP INDEX ${showsSchema(t, ctx) ? q(t.schema) + "." : ""}${q(i.name)};` }] };
+  if (i.columns.some((c) => c.expression)) return { stmts: [], unsupported: `${tableText(t)}의 이름 없는 식 인덱스는 찾아 지울 수 없습니다. DBML에서 인덱스에 이름을 붙이세요` };
+  const cols = i.columns.map((c) => c.value).join(",");
+  // 유니크는 제약(ALTER TABLE ADD UNIQUE)이면 제약을, 인덱스만 있으면 인덱스를 지운다. 기본키의 인덱스는 건드리지 않는다
+  const select =
+    `SELECT x.index_name AS name, x.owner FROM all_indexes x WHERE x.table_owner = ${owner(t, ctx)} AND x.table_name = ${quoteString(t.name)} ` +
+    `AND x.uniqueness = '${i.unique ? "UNIQUE" : "NONUNIQUE"}' ` +
+    `AND (SELECT LISTAGG(ic.column_name, ',') WITHIN GROUP (ORDER BY ic.column_position) FROM all_ind_columns ic WHERE ic.index_owner = x.owner AND ic.index_name = x.index_name) = ${quoteString(cols)} ` +
+    `AND NOT EXISTS (SELECT 1 FROM all_constraints k WHERE k.owner = x.table_owner AND k.index_name = x.index_name AND k.constraint_type = 'P')`;
+  const run = `DECLARE c VARCHAR2(128);
+  BEGIN
+    SELECT MAX(constraint_name) INTO c FROM all_constraints WHERE owner = ${owner(t, ctx)} AND table_name = ${quoteString(t.name)} AND index_name = n AND constraint_type = 'U';
+    IF c IS NOT NULL THEN EXECUTE IMMEDIATE 'ALTER TABLE ${inString(table(t, ctx))} DROP CONSTRAINT "' || c || '"';
+    ELSE EXECUTE IMMEDIATE 'DROP INDEX "' || o || '"."' || n || '"'; END IF;
+  END;`;
+  return { stmts: [{ step: 2, sql: lookupAndRun(select, run, `${table(t, ctx)}의 (${i.columns.map((c) => c.value).join(", ")}) ${i.unique ? "유니크" : "인덱스"}`) }] };
+}
+
+const indexColumns = (i: IndexSnap) => i.columns.map((c) => `${c.expression ? c.value : q(c.value)}${c.desc ? " DESC" : ""}`).join(", ");
+const uniqueConstraint = (i: IndexSnap) => !i.name && i.unique && !i.columns.some((c) => c.expression);
+
+/** 이름 없는 유니크는 표 제약으로, 이름 있는 것은 CREATE INDEX로 만든다. Oracle은 이름 없는 CREATE INDEX를 받지 않는다 */
+function indexStmt(t: TableId, i: IndexSnap, ctx: Ctx): Rendered {
+  const cols = indexColumns(i);
+  if (i.name) return { stmts: [{ step: 8, sql: `CREATE${i.unique ? " UNIQUE" : ""} INDEX ${q(i.name)} ON ${table(t, ctx)} (${cols});` }] };
+  // Oracle은 앞 컬럼이 같은 인덱스가 이미 있으면 유니크 제약에 그 인덱스를 빌려 쓴다. 그러면 그 인덱스를 지울 수 없게 되므로
+  // 다른 인덱스(8단계)보다 먼저 만들어 자기 인덱스를 갖게 한다. CREATE TABLE 안의 UNIQUE와 같은 결과다
+  if (uniqueConstraint(i)) return { stmts: [{ step: 6, sql: `ALTER TABLE ${table(t, ctx)} ADD UNIQUE (${cols});` }] };
+  return { stmts: [], unsupported: `Oracle은 이름 없는 인덱스를 만들지 못합니다(${tableText(t)} (${cols})). DBML에서 인덱스에 이름을 붙이세요. SQL 내보내기도 같은 이유로 실패합니다` };
+}
+
+function addForeignKey(f: ForeignKeySnap, ctx: Ctx): Stmt[] {
+  const name = f.name ? `CONSTRAINT ${q(f.name)} ` : "";
+  // Oracle에는 ON UPDATE가 없다. 내보내기도 ON DELETE만 쓴다
+  const onDelete = f.onDelete ? ` ON DELETE ${f.onDelete.toUpperCase()}` : "";
+  const grant: Stmt[] = f.table.schema !== f.refTable.schema ? [{ step: 9, sql: `GRANT REFERENCES ON ${table(f.refTable, ctx)} TO PUBLIC;` }] : [];
+  return [
+    ...grant,
+    {
+      step: 9,
+      sql: `ALTER TABLE ${table(f.table, ctx)} ADD ${name}FOREIGN KEY (${f.columns.map(q).join(", ")}) REFERENCES ${table(f.refTable, ctx)} (${f.refColumns.map(q).join(", ")})${onDelete} DEFERRABLE INITIALLY IMMEDIATE;`,
+    },
+  ];
+}
+
+function dropForeignKey(f: ForeignKeySnap, ctx: Ctx): Stmt {
+  if (f.name) return { step: 1, sql: `ALTER TABLE ${table(f.table, ctx)} DROP CONSTRAINT ${q(f.name)};` };
+  const select =
+    `SELECT c.constraint_name AS name, c.owner FROM all_constraints c JOIN all_constraints r ON r.owner = c.r_owner AND r.constraint_name = c.r_constraint_name ` +
+    `WHERE c.owner = ${owner(f.table, ctx)} AND c.table_name = ${quoteString(f.table.name)} AND c.constraint_type = 'R' ` +
+    `AND r.owner = ${owner(f.refTable, ctx)} AND r.table_name = ${quoteString(f.refTable.name)} ` +
+    `AND ${consColumns("c")} = ${quoteString(f.columns.join(","))} AND ${consColumns("r")} = ${quoteString(f.refColumns.join(","))}`;
+  return { step: 1, sql: lookupAndRun(select, dropConstraintRun(f.table, ctx), `${table(f.table, ctx)}의 (${f.columns.join(", ")}) 외래키`) };
+}
+
+function createTable(t: TableSnap, ctx: Ctx): Rendered {
+  const indexes = t.indexes.filter((i) => !uniqueConstraint(i)).map((i) => indexStmt(t.id, i, ctx));
+  const lines = [
+    ...t.columns.map(columnSql),
+    ...t.checks.map((c) => `${c.name ? `CONSTRAINT ${q(c.name)} ` : ""}CHECK (${c.expression})`),
+    ...(t.primaryKey ? [`PRIMARY KEY (${t.primaryKey.map(q).join(", ")})`] : []),
+    ...t.indexes.filter(uniqueConstraint).map((i) => `UNIQUE (${indexColumns(i)})`),
+  ];
+  return {
+    stmts: [
+      { step: 4, sql: `CREATE TABLE ${table(t.id, ctx)} (\n${lines.map((l) => `  ${l}`).join(",\n")}\n);` },
+      ...indexes.flatMap((r) => r.stmts),
+      ...(t.note ? [{ step: 10 as const, sql: comment(`TABLE ${table(t.id, ctx)}`, t.note) }] : []),
+      ...t.columns.filter((c) => c.note).map((c) => columnComment(t.id, c, ctx)),
+    ],
+    warnings: indexes.filter((r) => r.unsupported).map((r): Warning => ({ key: `unsupported:${r.unsupported}`, kind: "unsupported", text: r.unsupported! })),
+  };
+}
+
+/** 이미 NULL 허용이면(ORA-01451, 기본키를 지우면 Oracle이 NOT NULL도 푼다) 넘어간다 */
+const allowNull = (t: TableId, c: string, ctx: Ctx) => `BEGIN
+  EXECUTE IMMEDIATE 'ALTER TABLE ${inString(table(t, ctx))} MODIFY (${inString(q(c))} NULL)';
+EXCEPTION
+  WHEN OTHERS THEN IF SQLCODE != -1451 THEN RAISE; END IF;
+END;
+/`;
+
+function alterColumn(t: TableId, from: ColumnSnap, to: ColumnSnap, ctx: Ctx): Rendered {
+  const p = changedParts(from, to);
+  if (p.increment && to.increment) return { stmts: [], unsupported: `Oracle은 있는 컬럼 ${columnText(t, to.name)}를 자동 증가(identity)로 바꾸지 못합니다` };
+  const modify = (what: string): Stmt => ({ step: 6, sql: `ALTER TABLE ${table(t, ctx)} MODIFY (${q(to.name)} ${what});` });
+  const stmts: Stmt[] = [];
+  if (p.increment) stmts.push(modify("DROP IDENTITY"));
+  if (p.type && typeSql(from) !== typeSql(to)) stmts.push(modify(typeSql(to)));
+  // Oracle은 기본값을 없애지 못한다. DEFAULT NULL이 기본값이 없는 것과 같게 동작한다
+  if (p.default || (p.increment && to.default)) stmts.push(modify(to.default ? defaultSql(to).trim() : "DEFAULT NULL"));
+  if (p.notNull || (p.increment && !to.notNull)) stmts.push(to.notNull ? modify("NOT NULL") : { step: 6, sql: allowNull(t, to.name, ctx) });
+  if (p.note) stmts.push(columnComment(t, to, ctx));
+  return { stmts };
+}
+
+/** enum CHECK와 이름 없는 CHECK를 모두 지우고 지금 것을 다시 건다. NOT NULL이 만든 CHECK("c" IS NOT NULL)와 이름 있는 CHECK는 남긴다 */
+function replaceUnnamedChecks(t: TableId, to: { expression: string }[], enumsTo: EnumCheck[], keep: string[], ctx: Ctx): Stmt[] {
+  // shortcut: "c" IS NOT NULL 꼴의 CHECK는 NOT NULL로 보고 남긴다. 같은 식을 직접 쓴 CHECK도 남는다
+  const keepNamed = keep.length > 0 ? ` AND constraint_name NOT IN (${keep.map(quoteString).join(", ")})` : "";
+  return [
+    {
+      step: 2,
+      sql: `BEGIN
+  FOR r IN (SELECT constraint_name FROM all_constraints WHERE owner = ${owner(t, ctx)} AND table_name = ${quoteString(t.name)} AND constraint_type = 'C'${keepNamed}
+            AND NOT REGEXP_LIKE(search_condition_vc, '^"[^"]+" IS NOT NULL$')) LOOP
+    EXECUTE IMMEDIATE 'ALTER TABLE ${inString(table(t, ctx))} DROP CONSTRAINT "' || r.constraint_name || '"';
+  END LOOP;
+END;
+/`,
+    },
+    ...to.map((x): Stmt => ({ step: 8, sql: `ALTER TABLE ${table(t, ctx)} ADD CHECK (${x.expression});` })),
+    ...enumsTo.map((e): Stmt => ({ step: 8, sql: `ALTER TABLE ${table(t, ctx)} ADD ${enumCheck(e.column, e.values)};` })),
+  ];
+}
+
+export const oracle: Dialect = {
+  label: "Oracle",
+  transaction: "Oracle의 DDL은 문마다 확정됩니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. PL/SQL 블록은 / 줄에서 실행됩니다",
+  // SQL*Plus는 주석 안의 &에서도 값을 묻는다. PL/SQL 블록의 / 줄처럼 SQL*Plus에서 실행하는 것을 전제로 한다
+  firstLine: (sql) => (sql.includes("&") ? "SET DEFINE OFF" : undefined),
+  render(c: Change, ctx: Ctx): Rendered {
+    switch (c.op) {
+      case "createSchema":
+        return {
+          stmts: [{ step: 3, sql: `CREATE USER ${q(c.schema)}\nNO AUTHENTICATION\nDEFAULT TABLESPACE system\nTEMPORARY TABLESPACE temp\nQUOTA UNLIMITED ON system;` }],
+        };
+      case "createEnum":
+      case "alterEnum":
+      case "dropEnum":
+        return { stmts: [] }; // enum은 컬럼의 CHECK다. 값이 바뀌면 replaceUnnamedChecks가 CHECK를 다시 건다
+      case "createTable":
+        return createTable(c.table, ctx);
+      case "dropTable":
+        return { stmts: [{ step: 7, sql: `DROP TABLE ${table(c.table.id, ctx)};` }] };
+      case "addColumn":
+        return {
+          stmts: [{ step: 5, sql: `ALTER TABLE ${table(c.table, ctx)} ADD (${columnSql(c.column)});` }, ...(c.column.note ? [columnComment(c.table, c.column, ctx)] : [])],
+        };
+      case "dropColumn":
+        return { stmts: [{ step: 7, sql: `ALTER TABLE ${table(c.table, ctx)} DROP COLUMN ${q(c.column.name)};` }] };
+      case "alterColumn":
+        return alterColumn(c.table, c.from, c.to, ctx);
+      case "addPrimaryKey":
+        return { stmts: [{ step: 8, sql: `ALTER TABLE ${table(c.table, ctx)} ADD PRIMARY KEY (${c.columns.map(q).join(", ")});` }] };
+      case "dropPrimaryKey":
+        return { stmts: [{ step: 2, sql: `ALTER TABLE ${table(c.table, ctx)} DROP PRIMARY KEY;` }] };
+      case "addIndex":
+        return indexStmt(c.table, c.index, ctx);
+      case "dropIndex":
+        return dropIndex(c.table, c.index, ctx);
+      case "addCheck":
+        return { stmts: [{ step: 8, sql: `ALTER TABLE ${table(c.table, ctx)} ADD CONSTRAINT ${q(c.check.name!)} CHECK (${c.check.expression});` }] };
+      case "dropCheck":
+        return { stmts: [{ step: 2, sql: `ALTER TABLE ${table(c.table, ctx)} DROP CONSTRAINT ${q(c.check.name!)};` }] };
+      case "replaceUnnamedChecks": {
+        const narrowed = enumNarrowing(c.table, c.enumsFrom, c.enumsTo);
+        const stmts = replaceUnnamedChecks(c.table, c.to, c.enumsTo, c.keep, ctx);
+        // 이 묶음은 표의 CHECK를 모두 지운다. 지워지는 enum 컬럼의 CHECK도 지우므로 becauseOf가 없으면 그 컬럼의 주석에 둔다
+        const hold = narrowed?.key ?? (c.becauseOf || !c.enumGone ? undefined : dropKey(c.enumGone));
+        return { stmts: hold ? stmts.map((x) => ({ ...x, hold })) : stmts, ...(narrowed && { warnings: [narrowed] }) };
+      }
+      case "addForeignKey":
+        return { stmts: addForeignKey(c.fk, ctx) };
+      case "dropForeignKey":
+        return { stmts: [dropForeignKey(c.fk, ctx)] };
+      case "setTableComment":
+        return { stmts: [{ step: 10, sql: comment(`TABLE ${table(c.table, ctx)}`, c.to) }] };
+      case "manyToMany":
+        return { stmts: [] };
+    }
+  },
+  rename(h, ctx) {
+    return h.kind === "column"
+      ? `ALTER TABLE ${table(h.table!, ctx)} RENAME COLUMN ${q(h.from)} TO ${q(h.to)};`
+      : `ALTER TABLE ${table({ schema: h.table!.schema, name: h.from }, ctx)} RENAME TO ${q(h.to)};`;
+  },
+};

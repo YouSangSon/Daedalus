@@ -1,0 +1,289 @@
+// 다이어그램: 위치 파일의 주인. 드래그·화면 이동·자동 정렬·메모 크기를 위치 파일로 저장한다 (DESIGN 4.3·8.4·26.2).
+// 내보내기(SQL·PNG·SVG) 도구막대와 보기(DiagramView) 선택도 여기 있다. 이미지는 지금 그려진 노드로 만든다 (DESIGN 9).
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Background, ConnectionMode, Controls, ReactFlow, ReactFlowProvider,
+  useNodesInitialized, useNodesState, useReactFlow, type NodeChangeset, type Viewport,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/element/transform";
+import { api } from "../api";
+import { boxOf, erdToBoard } from "../bridge/erdToBoard";
+import { renderErdImage, SQL_DIALECTS, type SqlDialect } from "./exportErd";
+import {
+  groupNodes, keepUnchanged, positionUpdates, sameEdge, sameNode, toFlow,
+  type ErdFlowNode, type PlacedFlowNode, type RefFlowEdge, type TableFlowNode,
+} from "./flow";
+import { GroupNode } from "./GroupNode";
+import { autoLayout, estimateSize, own, placeNewNotes, placeNewTables, serializeLayout, type LayoutFile, type Rect, type XY } from "./layout";
+import type { ErdModel, TableId } from "./model";
+import { NoteNode, NoteResizeEnd } from "./NoteNode";
+import { RefEdge } from "./RefEdge";
+import { TableNode } from "./TableNode";
+
+const nodeTypes = { table: TableNode, stickyNote: NoteNode, tableGroup: GroupNode };
+const edgeTypes = { ref: RefEdge };
+// React Flow 13은 숫자 padding을 픽셀로 읽는다(0.15는 0px). 단위를 붙여 쓴다.
+const FIT = { padding: "40px" as const };
+
+interface Props {
+  model: ErdModel; // 마지막으로 파싱에 성공한 모델
+  stale: boolean; // 텍스트에 오류가 있어 model이 텍스트보다 오래됐다
+  initialLayout: LayoutFile; // 마운트할 때만 읽는다. 위치 파일을 다시 읽으면 부모가 key를 바꾼다
+  onLayoutChange: (text: string) => void;
+  name: string; // 내보낼 파일 이름의 기본값(확장자 제외)
+  source: string; // 이 ERD의 작업 폴더 기준 경로. 화이트보드로 복사한 요소의 연결 표시에 쓴다
+  exportSql: (dialect: SqlDialect) => Promise<string | null>; // 저장한 경로, 취소하면 null
+  onMigrate: (() => void) | null; // null: 본문을 아직 디스크에서 읽지 못했다. 빈 텍스트를 '지금'으로 쓰면 모든 표를 지우는 SQL이 나온다
+  copyToBoard: (skeleton: ExcalidrawElementSkeleton[]) => Promise<null>;
+  view: string | null; // 고른 보기 이름. 탭 메모리에만 둔다(위치 파일을 다시 읽어 새로 마운트돼도 남게 부모가 가진다)
+  onViewChange: (name: string | null) => void;
+}
+
+export function ErdDiagram(props: Props) {
+  return (
+    <ReactFlowProvider>
+      <Diagram {...props} />
+    </ReactFlowProvider>
+  );
+}
+
+function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, exportSql, onMigrate, copyToBoard, view: viewName, onViewChange }: Props) {
+  const flowApi = useReactFlow<ErdFlowNode, RefFlowEdge>();
+  const view = model.views.find((v) => v.name === viewName) ?? null; // DBML에서 사라진 보기는 "전체"로 돌아간다
+  const [layout, setLayout] = useState(initialLayout);
+  const latest = useRef(layout); // 비동기 정렬이 끝났을 때 최신 배치 위에 더하기 위해 둔다
+  const lastText = useRef(serializeLayout(initialLayout));
+  const [beforeArrange, setBeforeArrange] = useState<Record<TableId, XY> | null>(null);
+  // 위치 파일을 다시 읽어 새로 마운트된 뒤에는 옛 인스턴스가 저장하지 않는다(늦게 끝난 정렬, 화면 이동 끝 이벤트).
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => void (alive.current = false);
+  }, []);
+
+  const update = useCallback(
+    (next: LayoutFile) => {
+      if (!alive.current) return;
+      latest.current = next;
+      setLayout(next);
+      const text = serializeLayout(next);
+      if (text === lastText.current) return; // 같은 내용을 다시 쓰지 않는다
+      lastText.current = text;
+      onLayoutChange(text);
+    },
+    [onLayoutChange],
+  );
+
+  // 그려진 노드는 실제 크기를, 아직 안 그려진 노드는 추정 크기를 쓴다.
+  const sizesOf = useCallback(
+    (m: ErdModel) =>
+      Object.fromEntries(
+        m.tables.map((t) => {
+          const measured = flowApi.getNode(t.id)?.measured;
+          return [t.id, measured?.width && measured.height ? { width: measured.width, height: measured.height } : estimateSize(t)];
+        }),
+      ),
+    [flowApi],
+  );
+
+  // 위치가 없는 테이블·메모에 자리를 준다. 테이블이 하나도 놓이지 않았으면 전체를 정렬하고, 일부만 없으면 아래에 줄지어 놓는다.
+  useEffect(() => {
+    const current = latest.current;
+    if (model.tables.length > 0 && !model.tables.some((t) => current.tables[t.id])) {
+      let cancelled = false; // 메모는 정렬이 끝나 이 효과가 다시 돌 때 놓는다
+      void autoLayout(model, sizesOf(model)).then((positions) => {
+        if (!cancelled) update({ ...latest.current, tables: { ...latest.current.tables, ...positions } });
+      });
+      return () => void (cancelled = true);
+    }
+    const sizes = sizesOf(model);
+    const noteRects = model.notes.flatMap((n) => own(current.notes, n.name) ?? []);
+    const tables = placeNewTables(model, current.tables, sizes, noteRects);
+    const notes = placeNewNotes(model, current.notes, model.tables.flatMap((t) => (tables[t.id] ? [{ ...tables[t.id], ...sizes[t.id] }] : [])));
+    if (tables !== current.tables || notes !== current.notes) update({ ...current, tables, notes });
+  }, [model, layout.tables, layout.notes, sizesOf, update]); // 정렬 되돌리기로 위치가 빠진 테이블도 다시 놓는다
+
+  const flow = useMemo(() => toFlow(model, { tables: layout.tables, notes: layout.notes }, view), [model, layout.tables, layout.notes, view]);
+  const [nodes, setNodes, onNodesChange] = useNodesState<PlacedFlowNode>([]);
+  const [edges, setEdges] = useState<RefFlowEdge[]>([]);
+  useEffect(() => {
+    // 바뀐 노드만 새 객체로 넘긴다. 바뀐 노드도 선택과 잰 크기는 유지한다. 드래그를 끝낸 노드가 바로 선택 해제되지 않게,
+    // 그룹 상자가 표를 다시 잴 때까지 추정 크기로 줄었다 늘지 않게.
+    setNodes((prev) => {
+      const old = new Map(prev.map((n) => [n.id, n]));
+      return keepUnchanged(prev, flow.nodes, sameNode).map((n) => {
+        const p = old.get(n.id);
+        return p && p !== n ? ({ ...n, selected: p.selected, measured: p.measured } as PlacedFlowNode) : n;
+      });
+    });
+    setEdges((prev) => keepUnchanged(prev, flow.edges, sameEdge));
+  }, [flow, setNodes]);
+
+  // 그룹 상자는 지금 그려진 표(끄는 중인 위치 포함)에서 매번 계산한다.
+  const tableNodes = useMemo(() => nodes.filter((n): n is TableFlowNode => n.type === "table"), [nodes]);
+  const groups = useMemo(() => groupNodes(model.groups, tableNodes), [model.groups, tableNodes]);
+  const allNodes = useMemo<ErdFlowNode[]>(() => [...groups, ...nodes], [groups, nodes]);
+
+  // 저장된 화면 위치가 없으면, 노드를 처음 다 그렸을 때 전체가 보이게 맞춘다.
+  const initialized = useNodesInitialized();
+  const fitted = useRef(Boolean(layout.viewport));
+  useEffect(() => {
+    if (!initialized || fitted.current) return;
+    fitted.current = true;
+    void flowApi.fitView(FIT);
+  }, [initialized, flowApi]);
+
+  // 위치 변경을 노드 종류로 나눠 저장한다(positionUpdates). 메모 크기는 크기 조정이 끝날 때 한 번에 저장한다(saveNoteBox).
+  const onChange = useCallback(
+    (changes: NodeChangeset<ErdFlowNode>) => {
+      onNodesChange(changes as unknown as NodeChangeset<PlacedFlowNode>); // 그룹 상자의 변경은 상태에 없는 노드라 무시된다
+      const saved = latest.current;
+      const { live, tables, notes } = positionUpdates(changes.getByType("position"), model, saved, tableNodes);
+      if (live) setNodes((prev) => prev.map((n) => (live[n.id] ? { ...n, position: live[n.id] } : n)));
+      if (tables) setBeforeArrange(null); // 정렬 뒤에 손으로 옮겼으면 되돌리기가 그 이동까지 지우지 않게 한다
+      if (tables || notes) update({ ...saved, tables: tables ?? saved.tables, notes: notes ?? saved.notes });
+    },
+    [onNodesChange, setNodes, model, tableNodes, update],
+  );
+  const saveNoteBox = useCallback((note: string, box: Rect) => update({ ...latest.current, notes: { ...latest.current.notes, [note]: box } }), [update]);
+  const onMoveEnd = useCallback((_: unknown, viewport: Viewport) => update({ ...latest.current, viewport }), [update]);
+
+  async function arrange() {
+    const before = latest.current.tables;
+    const positions = await autoLayout(model, sizesOf(model));
+    setBeforeArrange(before);
+    update({ ...latest.current, tables: positions }); // 텍스트에서 사라진 테이블의 위치는 이때 정리된다
+    requestAnimationFrame(() => void flowApi.fitView({ ...FIT, duration: 200 }));
+  }
+
+  function undoArrange() {
+    if (!beforeArrange) return;
+    update({ ...latest.current, tables: beforeArrange });
+    setBeforeArrange(null);
+  }
+
+  const root = useRef<HTMLDivElement>(null);
+  const [dialect, setDialect] = useState<SqlDialect>("postgres");
+  const [exporting, setExporting] = useState(false);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function runExport(task: () => Promise<string | null>, failure = "내보내지 못했습니다") {
+    setExporting(true);
+    setNote(null);
+    try {
+      const saved = await task();
+      if (saved) setNote({ ok: true, text: `저장했습니다: ${saved}` });
+    } catch (e) {
+      setNote({ ok: false, text: `${failure}: ${e instanceof Error ? e.message : String(e)}` });
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function exportImage(kind: "png" | "svg") {
+    // 탭마다 다이어그램이 있으므로 이 다이어그램 안에서 찾는다.
+    const viewport = root.current?.querySelector<HTMLElement>(".react-flow__viewport");
+    if (!viewport) throw new Error("다이어그램이 아직 그려지지 않았습니다");
+    const bytes = await renderErdImage(viewport, flowApi.getNodesBounds(flowApi.getNodes()), kind);
+    return api.exportFile(bytes, `${name}.${kind}`);
+  }
+
+  // 화면에 그려진 위치와 크기 그대로 옮긴다. 보기를 골랐으면 보이는 표·메모만 옮기고, 갱신도 그 보기로 한다(erdToBoard가 거른다).
+  function boardSkeleton() {
+    const sizes = sizesOf(model);
+    const { tables, notes } = latest.current;
+    const boxes = Object.fromEntries(model.tables.filter((t) => tables[t.id]).map((t) => [t.id, boxOf({ ...tables[t.id], ...sizes[t.id] })]));
+    return erdToBoard(model, boxes, notes, { source, ...(view && { view: view.name }) });
+  }
+
+  function chooseView(name: string | null) {
+    onViewChange(name);
+    requestAnimationFrame(() => void flowApi.fitView({ ...FIT, duration: 200 })); // 고른 보기의 표가 화면 밖에 있을 수 있다
+  }
+
+  return (
+    <div className="erd-diagram" ref={root}>
+      <div className="erd-toolbar">
+        <button onClick={() => void arrange()} disabled={model.tables.length === 0}>
+          자동 정렬
+        </button>
+        {beforeArrange && <button onClick={undoArrange}>정렬 되돌리기</button>}
+        {model.views.length > 0 && (
+          <select value={view?.name ?? ""} onChange={(e) => chooseView(e.target.value || null)} aria-label="보기">
+            <option value="">전체</option>
+            {model.views.map((v) => (
+              <option key={v.name} value={v.name}>
+                {v.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <span className="erd-stats">
+          테이블 {model.tables.length} · 관계 {model.refs.length}
+        </span>
+        {stale && <span className="erd-stale">오류가 있어 마지막으로 성공한 그림을 보여 줍니다</span>}
+        <span className="erd-export">
+          <select value={dialect} onChange={(e) => setDialect(e.target.value as SqlDialect)} aria-label="SQL 방언">
+            {SQL_DIALECTS.map((d) => (
+              <option key={d.value} value={d.value}>
+                {d.label}
+              </option>
+            ))}
+          </select>
+          <button
+            onClick={() => void runExport(() => exportSql(dialect))}
+            disabled={exporting || stale || model.tables.length === 0}
+            title={stale ? "DBML 오류를 고친 뒤 내보낼 수 있습니다" : undefined}
+          >
+            SQL 내보내기
+          </button>
+          <button
+            onClick={onMigrate ?? undefined}
+            disabled={stale || !onMigrate}
+            title={stale ? "DBML 오류를 고친 뒤 만들 수 있습니다" : !onMigrate ? "DBML 파일을 읽은 뒤 만들 수 있습니다" : undefined}
+          >
+            마이그레이션
+          </button>
+          <button onClick={() => void runExport(() => exportImage("png"))} disabled={exporting || flow.nodes.length === 0}>
+            PNG
+          </button>
+          <button onClick={() => void runExport(() => exportImage("svg"))} disabled={exporting || flow.nodes.length === 0}>
+            SVG
+          </button>
+          <button
+            onClick={() => void runExport(() => copyToBoard(boardSkeleton()), "화이트보드로 복사하지 못했습니다")}
+            disabled={exporting || tableNodes.length === 0} // 보이는 테이블이 없으면 빈 보드만 생긴다
+          >
+            화이트보드로 복사
+          </button>
+        </span>
+      </div>
+      {note && (
+        <p className={note.ok ? "erd-note" : "erd-note error"} role="status">
+          {note.text}
+        </p>
+      )}
+      <NoteResizeEnd value={saveNoteBox}>
+      <ReactFlow
+        nodes={allNodes}
+        edges={edges}
+        onNodesChange={onChange}
+        nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        onMoveEnd={onMoveEnd}
+        defaultViewport={layout.viewport}
+        forceColorMode="light"
+        connectionMode={ConnectionMode.Loose}
+        nodesConnectable={false}
+        deleteKeyCode={null}
+        minZoom={0.05}
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background />
+        <Controls showInteractive={false} />
+      </ReactFlow>
+      </NoteResizeEnd>
+    </div>
+  );
+}

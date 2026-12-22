@@ -1,0 +1,8 @@
+Table products {
+  id int [pk]
+  name varchar(50)
+  status varchar(10) [default: 'new']
+  stock int [not null]
+  rate decimal(4,2) [default: 1]
+  code varchar(10)
+}

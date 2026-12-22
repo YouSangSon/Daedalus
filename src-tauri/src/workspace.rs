@@ -1,0 +1,825 @@
+//! 작업 폴더: 경로 검증, 문서 목록, 읽기, 충돌 검사를 거친 원자적 저장.
+//! 프런트엔드가 넘긴 경로는 신뢰 경계를 넘는 입력이므로 `resolve`에서만 검사하고, 그 뒤로는 믿는다.
+
+use serde::Serialize;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+use tauri::{AppHandle, Manager, State};
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Workspace {
+    pub root: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DocKind {
+    Erd,
+    Board,
+    Drawio,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct DocEntry {
+    pub path: String,
+    pub kind: DocKind,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct DocSnapshot {
+    pub text: String,
+    pub version: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(tag = "status", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum SaveResult {
+    Saved { version: String },
+    /// `disk_version`이 None이면 디스크에서 파일이 사라졌다.
+    Conflict { disk_version: Option<String> },
+}
+
+/// 열린 작업 폴더. 저장하는 동안 잠가서 앱 안의 저장끼리는 "버전 확인 → 쓰기"가 끼어들지 않게 한다.
+#[derive(Default)]
+pub struct WorkspaceState(pub Mutex<Option<PathBuf>>);
+
+const DOC_EXTENSIONS: [&str; 4] = [".dbml.layout.json", ".dbml", ".excalidraw", ".drawio"];
+const SKIP_DIRS: [&str; 1] = ["node_modules"];
+const MAX_DEPTH: usize = 8;
+
+pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let path = Path::new(rel);
+    let only_normal = !rel.is_empty() && path.components().all(|c| matches!(c, Component::Normal(_)));
+    let visible = path.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.'));
+    let allowed_ext = DOC_EXTENSIONS.iter().any(|ext| rel.ends_with(ext));
+    if only_normal && visible && allowed_ext {
+        Ok(root.join(path))
+    } else {
+        Err(format!("허용하지 않는 경로입니다: {rel}"))
+    }
+}
+
+/// 저장은 rename이라 심볼릭 링크를 일반 파일로 바꿔 원본과 조용히 갈라진다. 그래서 링크 문서는 열지 않는다.
+fn reject_symlink(path: &Path, rel: &str) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!("심볼릭 링크 문서는 열지 않습니다: {rel}")),
+        _ => Ok(()),
+    }
+}
+
+fn version_of(meta: &fs::Metadata) -> io::Result<String> {
+    let modified = meta.modified()?.duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
+    Ok(format!("{}-{}", modified.as_nanos(), meta.len()))
+}
+
+fn disk_version(path: &Path) -> io::Result<Option<String>> {
+    match fs::metadata(path) {
+        Ok(meta) => version_of(&meta).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String> {
+    let path = resolve(root, rel)?;
+    reject_symlink(&path, rel)?;
+    let mut file = match fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    // 읽는 도중 파일이 바뀌면 "새 버전 + 옛 내용"이 되어 다음 저장이 그 수정을 덮는다. 앞뒤 버전이 같을 때만 믿는다.
+    for _ in 0..3 {
+        let before = version_of(&file.metadata().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let mut text = String::new();
+        io::Seek::rewind(&mut file).map_err(|e| e.to_string())?;
+        file.read_to_string(&mut text).map_err(|e| e.to_string())?;
+        let after = version_of(&file.metadata().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        if before == after {
+            return Ok(Some(DocSnapshot { text, version: after }));
+        }
+    }
+    Err(format!("파일이 계속 바뀌고 있어 읽지 못했습니다: {rel}"))
+}
+
+pub fn save_doc_at(root: &Path, rel: &str, text: &str, base_version: Option<&str>) -> Result<SaveResult, String> {
+    let path = resolve(root, rel)?;
+    reject_symlink(&path, rel)?;
+    let current = disk_version(&path).map_err(|e| e.to_string())?;
+    // 기준 버전과 디스크가 같을 때만 쓴다. 둘 다 None이면 새 파일을 만든다.
+    if current.as_deref() != base_version {
+        return Ok(SaveResult::Conflict { disk_version: current });
+    }
+    let version = write_atomic(&path, text).map_err(|e| e.to_string())?;
+    Ok(SaveResult::Saved { version })
+}
+
+/// 같은 폴더의 임시 파일에 쓰고 fsync한 뒤 rename한다. 쓰는 도중 죽어도 원본은 이전 내용 그대로다.
+/// 돌려주는 버전은 우리가 쓴 파일 핸들에서 읽는다. rename은 수정 시각을 바꾸지 않는다.
+fn write_atomic(path: &Path, text: &str) -> io::Result<String> {
+    let dir = path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다");
+    let name = path.file_name().expect("resolve가 파일 이름을 확인했다").to_string_lossy();
+    let tmp = dir.join(format!(".{name}.daedalus-tmp"));
+    let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
+    let written = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?; // 기존 파일의 권한을 새 파일로 옮긴다
+        }
+        file.sync_all()?;
+        let version = version_of(&file.metadata()?)?;
+        fs::rename(&tmp, path)?;
+        Ok(version)
+    })();
+    match written {
+        Ok(version) => {
+            // rename이 끝난 뒤의 폴더 fsync 실패는 저장 실패로 돌려주지 않는다.
+            // 실패로 돌려주면 디스크는 바뀌었는데 앱은 옛 버전을 들고 있어 다음 저장이 스스로와 충돌한다.
+            if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all()) {
+                eprintln!("폴더 fsync 실패(저장은 완료): {e}");
+            }
+            Ok(version)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Listing {
+    pub docs: Vec<DocEntry>,
+    /// 하위 어딘가에 문서가 있는 폴더와 빈 폴더(점으로 시작하지 않는 항목이 없음)만. 코드 저장소의 폴더로 트리가 차지 않게 한다.
+    pub folders: Vec<String>,
+}
+
+fn doc_kind(name: &str) -> Option<DocKind> {
+    if name.ends_with(".dbml") {
+        Some(DocKind::Erd)
+    } else if name.ends_with(".excalidraw") {
+        Some(DocKind::Board)
+    } else if name.ends_with(".drawio") {
+        Some(DocKind::Drawio)
+    } else {
+        None
+    }
+}
+
+pub fn list_docs_at(root: &Path) -> io::Result<Listing> {
+    /// 돌려주는 값: (하위에 문서가 있음, 점으로 시작하지 않는 항목이 있음, 목록에 넣은 하위 폴더가 있음)
+    fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Listing) -> io::Result<(bool, bool, bool)> {
+        let (mut has_docs, mut has_visible, mut has_listed) = (false, false, false);
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            has_visible = true;
+            let file_type = entry.file_type()?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            let rel = || entry.path().strip_prefix(root).expect("root 아래를 훑는다").to_string_lossy().into_owned();
+            if file_type.is_dir() {
+                if depth < MAX_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
+                    let (sub_docs, sub_visible, sub_listed) = walk(root, &entry.path(), depth + 1, out)?;
+                    // 빈 폴더를 품은 폴더도 넣는다. 그래야 그 폴더를 골라 새 문서를 만들 수 있다.
+                    if sub_docs || !sub_visible || sub_listed {
+                        out.folders.push(rel());
+                        has_listed = true;
+                    }
+                    has_docs |= sub_docs;
+                }
+                continue;
+            }
+            if let Some(kind) = doc_kind(&name) {
+                out.docs.push(DocEntry { path: rel(), kind });
+                has_docs = true;
+            }
+        }
+        Ok((has_docs, has_visible, has_listed))
+    }
+    let mut listing = Listing { docs: Vec::new(), folders: Vec::new() };
+    walk(root, root, 0, &mut listing)?;
+    listing.docs.sort_by(|a, b| a.path.cmp(&b.path));
+    listing.folders.sort();
+    Ok(listing)
+}
+
+// ---- 파일 관리 (DESIGN 26.1) ----
+
+/// 폴더 경로: 빈 경로, `..`·절대 경로, 점으로 시작하는 구성요소, `node_modules`를 거부한다. 그래서 작업 폴더 자체와 `.git`은 다룰 수 없다.
+fn resolve_folder(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let path = Path::new(rel);
+    let ok = !rel.is_empty()
+        && path.components().all(|c| match c {
+            Component::Normal(n) => {
+                let n = n.to_string_lossy();
+                !n.starts_with('.') && !SKIP_DIRS.contains(&n.as_ref())
+            }
+            _ => false,
+        });
+    if ok { Ok(root.join(path)) } else { Err(format!("허용하지 않는 폴더 경로입니다: {rel}")) }
+}
+
+/// 문서 경로를 검사하고, 들어 있는 폴더도 폴더 규칙에 맞는지 본다.
+fn resolve_moved_doc(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let path = resolve(root, rel)?;
+    match Path::new(rel).parent().map(|p| p.to_string_lossy()) {
+        Some(parent) if !parent.is_empty() => resolve_folder(root, &parent).map(|_| path),
+        _ => Ok(path),
+    }
+}
+
+/// 옮기기·지우기는 경로의 어느 구성요소도 링크가 아니어야 한다. 읽기·저장과 달리 중간 폴더 링크도 따라가지 않아, 작업 폴더 밖에 손대지 않는다.
+fn reject_symlink_components(root: &Path, rel: &str) -> Result<(), String> {
+    let mut cur = root.to_path_buf();
+    for c in Path::new(rel).components() {
+        cur.push(c);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(format!("링크가 든 경로는 옮기거나 지우지 않습니다: {rel}")),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()), // 없는 부분부터는 링크일 수 없다
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn existing(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// APFS는 대소문자와 한글 정규화(NFC/NFD)만 다른 이름을 같은 파일로 본다. 그런 이름 바꾸기는 대상이 "있음"이어도 허용한다.
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+/// `target` 자리가 비어 있거나 `source`와 같은 파일이어야 한다.
+fn ensure_free(target: &Path, source: Option<&fs::Metadata>, shown: &str) -> Result<(), String> {
+    match (existing(target)?, source) {
+        (None, _) => Ok(()),
+        (Some(t), Some(s)) if same_file(&t, s) => Ok(()),
+        _ => Err(format!("{shown} 파일이 이미 있습니다")),
+    }
+}
+
+pub fn create_folder_at(root: &Path, rel: &str) -> Result<(), String> {
+    let path = resolve_folder(root, rel)?;
+    reject_symlink_components(root, rel)?;
+    // create_dir는 한 단계만 만들고, 이미 있으면 실패한다.
+    fs::create_dir(&path).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => format!("{rel} 폴더가 이미 있습니다"),
+        io::ErrorKind::NotFound => format!("{rel}의 상위 폴더가 없습니다"),
+        _ => e.to_string(),
+    })
+}
+
+/// 문서 이름 바꾸기와 옮기기. ERD는 위치 파일을 함께 옮긴다. 파일 수정 시각이 그대로라 버전 문자열도 그대로다.
+/// 확인과 rename 사이에 다른 프로그램이 같은 이름을 만들면 덮어쓴다. save_doc과 같은 1인용 허용이다.
+pub fn move_doc_at(root: &Path, from: &str, to: &str) -> Result<(), String> {
+    const LAYOUT: &str = ".layout.json";
+    if from.ends_with(LAYOUT) || to.ends_with(LAYOUT) {
+        return Err("위치 파일은 직접 옮기지 않습니다".into());
+    }
+    let src = resolve_moved_doc(root, from)?;
+    let dst = resolve_moved_doc(root, to)?;
+    let ext = |p: &str| DOC_EXTENSIONS.iter().find(|e| p.ends_with(*e)).copied();
+    if ext(from) != ext(to) {
+        return Err("확장자는 바꿀 수 없습니다".into());
+    }
+    if from == to {
+        return Ok(());
+    }
+    reject_symlink_components(root, from)?;
+    reject_symlink_components(root, to)?;
+    let src_meta = existing(&src)?.filter(|m| m.is_file()).ok_or_else(|| format!("옮길 문서가 없습니다: {from}"))?;
+    if !dst.parent().is_some_and(Path::is_dir) {
+        return Err(format!("{to}가 들어갈 폴더가 없습니다"));
+    }
+    ensure_free(&dst, Some(&src_meta), to)?;
+
+    // 함께 옮길 위치 파일. .dbml을 옮긴 뒤에는 실패해도 되돌릴 수 있는 일만 하도록 여기서 미리 정한다.
+    let mut layout = None;
+    if from.ends_with(".dbml") {
+        let (src_layout, dst_layout) = (root.join(format!("{from}{LAYOUT}")), root.join(format!("{to}{LAYOUT}")));
+        let src_layout_meta = existing(&src_layout)?;
+        // 지운 ERD의 위치 파일(사이드바에 보이지 않음)이 대상 자리에 남아 있으면, 새 ERD가 그 배치를 물려받지 않게 거부한다.
+        ensure_free(&dst_layout, src_layout_meta.as_ref(), &format!("{to}{LAYOUT}"))?;
+        layout = src_layout_meta.is_some().then_some((src_layout, dst_layout));
+    }
+
+    fs::rename(&src, &dst).map_err(|e| e.to_string())?;
+    if let Some((src_layout, dst_layout)) = layout {
+        if let Err(e) = fs::rename(&src_layout, &dst_layout) {
+            return Err(match fs::rename(&dst, &src) {
+                Ok(()) => format!("위치 파일을 옮기지 못해 되돌렸습니다: {e}"),
+                Err(back) => format!("위치 파일을 옮기지 못했고 되돌리지도 못했습니다({back}). 지금 {to}와 {from}{LAYOUT}에 있습니다: {e}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct FolderContents {
+    pub docs: u32,
+    pub others: u32,
+    pub capped: bool,
+}
+
+const COUNT_CAP: u32 = 10_000;
+
+/// 휴지통 확인 창에 쓸 개수. 숨은 파일도 세고 링크는 따라가지 않는다(링크 자체는 다른 파일로 센다).
+pub fn folder_contents_at(root: &Path, rel: &str) -> Result<FolderContents, String> {
+    fn count(dir: &Path, out: &mut FolderContents) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            if out.docs + out.others >= COUNT_CAP {
+                out.capped = true;
+                return Ok(());
+            }
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                count(&entry.path(), out)?;
+            } else if file_type.is_file() && doc_kind(&entry.file_name().to_string_lossy()).is_some() {
+                out.docs += 1;
+            } else {
+                out.others += 1;
+            }
+        }
+        Ok(())
+    }
+    let path = resolve_folder(root, rel)?;
+    reject_symlink_components(root, rel)?;
+    let mut out = FolderContents { docs: 0, others: 0, capped: false };
+    count(&path, &mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+#[cfg(target_os = "macos")]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSURL};
+    let url = NSURL::from_file_path(path).ok_or_else(|| format!("경로를 URL로 바꾸지 못했습니다: {}", path.display()))?;
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, None)
+        .map_err(|e| e.localizedDescription().to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn move_to_trash(_: &Path) -> Result<(), String> {
+    Err("휴지통은 macOS에서만 지원합니다".into())
+}
+
+/// 문서(ERD는 위치 파일까지) 또는 폴더를 휴지통으로 보낸다. 무엇인지는 디스크가 정한다.
+pub fn trash_at(root: &Path, rel: &str) -> Result<(), String> {
+    if rel.ends_with(".layout.json") {
+        return Err("위치 파일은 직접 지우지 않습니다".into());
+    }
+    let (doc, folder) = (resolve_moved_doc(root, rel), resolve_folder(root, rel));
+    let path = doc.as_ref().or(folder.as_ref()).map_err(Clone::clone)?;
+    reject_symlink_components(root, rel)?;
+    let meta = existing(path)?.ok_or_else(|| format!("이미 없습니다: {rel}"))?;
+    if meta.is_dir() {
+        return move_to_trash(&folder?);
+    }
+    move_to_trash(&doc?)?;
+    let layout = root.join(format!("{rel}.layout.json"));
+    if rel.ends_with(".dbml") && existing(&layout)?.is_some() {
+        // .dbml은 이미 휴지통에 있어 되돌릴 수 있다. 남은 위치 파일 이름을 알려 준다.
+        move_to_trash(&layout).map_err(|e| format!("{rel}은 휴지통으로 보냈지만 위치 파일 {rel}.layout.json은 남았습니다: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn to_workspace(root: &Path) -> Workspace {
+    Workspace {
+        root: root.to_string_lossy().into_owned(),
+        name: root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+    }
+}
+
+// ---- 마지막 작업 폴더 기억 ----
+
+fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join("settings.json"))
+}
+
+pub fn remember_workspace(app: &AppHandle, root: &Path) -> Result<(), String> {
+    let path = settings_path(app)?;
+    fs::create_dir_all(path.parent().expect("설정 파일에는 부모 폴더가 있다")).map_err(|e| e.to_string())?;
+    let json = serde_json::json!({ "lastWorkspace": root });
+    fs::write(&path, json.to_string()).map_err(|e| e.to_string())
+}
+
+fn remembered_workspace(app: &AppHandle) -> Option<PathBuf> {
+    let text = fs::read_to_string(settings_path(app).ok()?).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let root = PathBuf::from(value.get("lastWorkspace")?.as_str()?);
+    root.is_dir().then_some(root)
+}
+
+pub(crate) fn open_root(state: &WorkspaceState) -> Result<std::sync::MutexGuard<'_, Option<PathBuf>>, String> {
+    state.0.lock().map_err(|_| "작업 폴더 상태가 손상되었습니다".to_string())
+}
+
+/// 읽기와 목록은 잠금을 쥐지 않는다. 큰 폴더를 훑는 동안 저장이 밀리지 않게 하기 위해서다.
+/// 저장이 rename으로 끝나므로 잠금 없이 읽어도 반쯤 쓴 파일을 보지 않는다.
+fn current_root(state: &WorkspaceState) -> Result<PathBuf, String> {
+    open_root(state)?.clone().ok_or_else(|| "작업 폴더가 열려 있지 않습니다".to_string())
+}
+
+// ---- 명령 ----
+// 파일 입출력이 메인 스레드를 막지 않도록 async 명령으로 둔다.
+
+#[tauri::command]
+pub async fn restore_workspace(app: AppHandle, state: State<'_, WorkspaceState>) -> Result<Option<Workspace>, String> {
+    let Some(root) = remembered_workspace(&app) else { return Ok(None) };
+    let workspace = to_workspace(&root);
+    *open_root(&state)? = Some(root);
+    Ok(Some(workspace))
+}
+
+#[tauri::command]
+pub async fn list_docs(state: State<'_, WorkspaceState>) -> Result<Listing, String> {
+    list_docs_at(&current_root(&state)?).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn create_folder(state: State<'_, WorkspaceState>, path: String) -> Result<(), String> {
+    create_folder_at(&current_root(&state)?, &path)
+}
+
+#[tauri::command]
+pub async fn folder_contents(state: State<'_, WorkspaceState>, path: String) -> Result<FolderContents, String> {
+    folder_contents_at(&current_root(&state)?, &path)
+}
+
+/// 옮기기와 휴지통은 저장과 같은 잠금을 쥐어, 앱 안의 저장과 줄을 세운다.
+#[tauri::command]
+pub async fn move_doc(state: State<'_, WorkspaceState>, from: String, to: String) -> Result<(), String> {
+    let guard = open_root(&state)?;
+    move_doc_at(guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?, &from, &to)
+}
+
+#[tauri::command]
+pub async fn trash(state: State<'_, WorkspaceState>, path: String) -> Result<(), String> {
+    let guard = open_root(&state)?;
+    trash_at(guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?, &path)
+}
+
+#[tauri::command]
+pub async fn read_doc(state: State<'_, WorkspaceState>, path: String) -> Result<Option<DocSnapshot>, String> {
+    read_doc_at(&current_root(&state)?, &path)
+}
+
+#[tauri::command]
+pub async fn save_doc(
+    state: State<'_, WorkspaceState>,
+    path: String,
+    text: String,
+    base_version: Option<String>,
+) -> Result<SaveResult, String> {
+    let guard = open_root(&state)?;
+    let root = guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?;
+    save_doc_at(root, &path, &text, base_version.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// 테스트가 끝나면 스스로 지워지는 임시 작업 폴더.
+    struct TempRoot(PathBuf);
+    impl std::ops::Deref for TempRoot {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_root() -> TempRoot {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("daedalus-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        fs::create_dir_all(&dir).unwrap();
+        TempRoot(dir)
+    }
+
+    fn saved_version(r: SaveResult) -> String {
+        match r {
+            SaveResult::Saved { version } => version,
+            other => panic!("저장되어야 하는데 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_rejects_paths_outside_workspace_or_unknown_types() {
+        let root = Path::new("/ws");
+        for bad in ["", "../x.dbml", "a/../../x.dbml", "/etc/x.dbml", "./x.dbml", "x.txt", "x.json", ".hidden.dbml", ".dbml", "a/.x.excalidraw", "x.drawio.svg", "x.drawio.png"] {
+            assert!(resolve(root, bad).is_err(), "거부해야 함: {bad}");
+        }
+        assert_eq!(resolve(root, "sub/orders.dbml").unwrap(), root.join("sub/orders.dbml"));
+        assert!(resolve(root, "orders.dbml.layout.json").is_ok());
+        assert!(resolve(root, "flow.excalidraw").is_ok());
+        assert!(resolve(root, "net/infra.drawio").is_ok());
+    }
+
+    #[test]
+    fn create_then_update_with_matching_version() {
+        let root = temp_root();
+        let v1 = saved_version(save_doc_at(&root, "a.dbml", "Table a {}", None).unwrap());
+        assert_eq!(read_doc_at(&root, "a.dbml").unwrap(), Some(DocSnapshot { text: "Table a {}".into(), version: v1.clone() }));
+        let v2 = saved_version(save_doc_at(&root, "a.dbml", "Table b {}", Some(&v1)).unwrap());
+        assert_ne!(v1, v2);
+        assert_eq!(read_doc_at(&root, "a.dbml").unwrap().unwrap().text, "Table b {}");
+    }
+
+    #[test]
+    fn stale_version_is_conflict_and_disk_is_untouched() {
+        let root = temp_root();
+        let v1 = saved_version(save_doc_at(&root, "a.dbml", "mine", None).unwrap());
+        // 앱 밖에서 수정
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(root.join("a.dbml"), "theirs, longer").unwrap();
+        let disk = read_doc_at(&root, "a.dbml").unwrap().unwrap();
+        assert_eq!(save_doc_at(&root, "a.dbml", "mine v2", Some(&v1)).unwrap(), SaveResult::Conflict { disk_version: Some(disk.version) });
+        assert_eq!(fs::read_to_string(root.join("a.dbml")).unwrap(), "theirs, longer");
+    }
+
+    #[test]
+    fn creating_over_existing_file_is_conflict() {
+        let root = temp_root();
+        fs::write(root.join("a.dbml"), "existing").unwrap();
+        assert!(matches!(save_doc_at(&root, "a.dbml", "new", None).unwrap(), SaveResult::Conflict { disk_version: Some(_) }));
+        assert_eq!(fs::read_to_string(root.join("a.dbml")).unwrap(), "existing");
+    }
+
+    #[test]
+    fn deleted_file_is_conflict_without_disk_version() {
+        let root = temp_root();
+        let v1 = saved_version(save_doc_at(&root, "a.dbml", "x", None).unwrap());
+        fs::remove_file(root.join("a.dbml")).unwrap();
+        assert_eq!(save_doc_at(&root, "a.dbml", "y", Some(&v1)).unwrap(), SaveResult::Conflict { disk_version: None });
+        assert!(!root.join("a.dbml").exists());
+    }
+
+    #[test]
+    fn save_leaves_no_temp_file() {
+        let root = temp_root();
+        saved_version(save_doc_at(&root, "a.excalidraw", "{}", None).unwrap());
+        let names: Vec<String> = root.read_dir().unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec!["a.excalidraw".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_docs_are_not_listed_read_or_replaced() {
+        let root = temp_root();
+        let outside = temp_root();
+        fs::write(outside.join("real.dbml"), "original").unwrap();
+        std::os::unix::fs::symlink(outside.join("real.dbml"), root.join("link.dbml")).unwrap();
+        assert_eq!(list_docs_at(&root).unwrap().docs, vec![]);
+        assert!(read_doc_at(&root, "link.dbml").is_err());
+        assert!(save_doc_at(&root, "link.dbml", "x", None).is_err());
+        assert!(fs::symlink_metadata(root.join("link.dbml")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(outside.join("real.dbml")).unwrap(), "original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_keeps_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root();
+        let v1 = saved_version(save_doc_at(&root, "a.dbml", "x", None).unwrap());
+        fs::set_permissions(root.join("a.dbml"), fs::Permissions::from_mode(0o600)).unwrap();
+        saved_version(save_doc_at(&root, "a.dbml", "y", Some(&v1)).unwrap());
+        assert_eq!(fs::metadata(root.join("a.dbml")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn missing_file_reads_as_none() {
+        let root = temp_root();
+        assert_eq!(read_doc_at(&root, "orders.dbml.layout.json").unwrap(), None);
+    }
+
+    #[test]
+    fn list_shows_only_docs_and_skips_hidden_and_node_modules() {
+        let root = temp_root();
+        for (rel, body) in [
+            ("orders.dbml", ""),
+            ("orders.dbml.layout.json", "{}"),
+            ("notes.txt", ""),
+            ("sketches/flow.excalidraw", "{}"),
+            ("sketches/infra.drawio", "<mxfile/>"),
+            ("sketches/infra.drawio.svg", "<svg/>"),
+            (".git/x.dbml", ""),
+            ("node_modules/pkg/y.dbml", ""),
+            (".hidden.dbml", ""),
+        ] {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        let docs = list_docs_at(&root).unwrap().docs;
+        assert_eq!(
+            docs,
+            vec![
+                DocEntry { path: "orders.dbml".into(), kind: DocKind::Erd },
+                DocEntry { path: "sketches/flow.excalidraw".into(), kind: DocKind::Board },
+                DocEntry { path: "sketches/infra.drawio".into(), kind: DocKind::Drawio },
+            ]
+        );
+    }
+
+    fn write(root: &Path, rel: &str, body: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    fn names(root: &Path) -> Vec<String> {
+        let mut out: Vec<String> = root.read_dir().unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn list_shows_folders_with_docs_and_empty_folders_only() {
+        let root = temp_root();
+        write(&root, "deep/a/b.dbml", "");
+        write(&root, "sketches/flow.excalidraw", "{}");
+        write(&root, "src/components/x.ts", "");
+        write(&root, "finder/.DS_Store", ""); // Finder가 만든 숨은 파일만 있으면 빈 폴더다
+        write(&root, ".git/x.dbml", "");
+        write(&root, "node_modules/p/y.dbml", "");
+        fs::create_dir_all(root.join("empty")).unwrap();
+        fs::create_dir_all(root.join("plans/q1")).unwrap(); // 빈 폴더만 든 폴더도 고를 수 있어야 한다
+        assert_eq!(
+            list_docs_at(&root).unwrap().folders,
+            vec!["deep", "deep/a", "empty", "finder", "plans", "plans/q1", "sketches"]
+        );
+    }
+
+    #[test]
+    fn folder_paths_reject_root_hidden_parent_and_node_modules() {
+        let root = temp_root();
+        for bad in ["", ".git", "a/.hidden", "a/../b", "..", "/abs", "node_modules", "a/node_modules"] {
+            assert!(create_folder_at(&root, bad).is_err(), "거부해야 함: {bad:?}");
+            assert!(folder_contents_at(&root, bad).is_err(), "거부해야 함: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn create_folder_makes_one_level_and_never_overwrites() {
+        let root = temp_root();
+        create_folder_at(&root, "plans").unwrap();
+        create_folder_at(&root, "plans/q1").unwrap();
+        assert!(root.join("plans/q1").is_dir());
+        assert!(create_folder_at(&root, "plans").is_err(), "이미 있음");
+        assert!(create_folder_at(&root, "missing/child").is_err(), "상위 폴더 없음");
+    }
+
+    #[test]
+    fn folder_contents_counts_docs_and_other_files_including_hidden() {
+        let root = temp_root();
+        write(&root, "f/a.dbml", "");
+        write(&root, "f/a.dbml.layout.json", "{}");
+        write(&root, "f/sub/b.excalidraw", "{}");
+        write(&root, "f/.DS_Store", "");
+        assert_eq!(folder_contents_at(&root, "f").unwrap(), FolderContents { docs: 2, others: 2, capped: false });
+    }
+
+    #[test]
+    fn move_takes_layout_along_and_keeps_versions() {
+        let root = temp_root();
+        write(&root, "orders.dbml", "Table orders {}");
+        write(&root, "orders.dbml.layout.json", "{}");
+        fs::create_dir_all(root.join("shop")).unwrap();
+        let text_v = read_doc_at(&root, "orders.dbml").unwrap().unwrap().version;
+        let layout_v = read_doc_at(&root, "orders.dbml.layout.json").unwrap().unwrap().version;
+        move_doc_at(&root, "orders.dbml", "shop/sales.dbml").unwrap();
+        assert_eq!(names(&root), vec!["shop"]);
+        assert_eq!(read_doc_at(&root, "shop/sales.dbml").unwrap().unwrap().version, text_v);
+        assert_eq!(read_doc_at(&root, "shop/sales.dbml.layout.json").unwrap().unwrap().version, layout_v);
+    }
+
+    #[test]
+    fn move_never_overwrites_a_doc_or_an_orphan_layout() {
+        let root = temp_root();
+        write(&root, "a.dbml", "A");
+        write(&root, "b.dbml", "B");
+        assert!(move_doc_at(&root, "a.dbml", "b.dbml").is_err());
+        // 지운 ERD의 위치 파일만 남은 자리
+        write(&root, "c.dbml.layout.json", "{\"version\":1}");
+        let err = move_doc_at(&root, "a.dbml", "c.dbml").unwrap_err();
+        assert!(err.contains("c.dbml.layout.json"), "{err}");
+        assert_eq!(names(&root), vec!["a.dbml", "b.dbml", "c.dbml.layout.json"]);
+        assert_eq!(fs::read_to_string(root.join("b.dbml")).unwrap(), "B");
+    }
+
+    #[test]
+    fn case_only_rename_of_an_erd_with_layout() {
+        let root = temp_root();
+        write(&root, "Orders.dbml", "T");
+        write(&root, "Orders.dbml.layout.json", "{}");
+        move_doc_at(&root, "Orders.dbml", "orders.dbml").unwrap();
+        assert_eq!(names(&root), vec!["orders.dbml", "orders.dbml.layout.json"]);
+    }
+
+    #[test]
+    fn normalization_only_rename_of_an_erd_with_layout() {
+        let root = temp_root();
+        let (nfd, nfc) = ("\u{1100}\u{1161}.dbml", "\u{AC00}.dbml"); // 둘 다 "가.dbml"
+        write(&root, nfd, "T");
+        write(&root, &format!("{nfd}.layout.json"), "{}");
+        move_doc_at(&root, nfd, nfc).unwrap();
+        // 디스크 이름이 NFC로 바뀌어야 탭 경로(입력한 형태)와 목록 경로가 같다.
+        assert_eq!(names(&root), vec![nfc.to_string(), format!("{nfc}.layout.json")]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn layout_move_failure_puts_the_dbml_back() {
+        let root = temp_root();
+        write(&root, "a.dbml", "A");
+        write(&root, "a.dbml.layout.json", "{}");
+        let layout = root.join("a.dbml.layout.json");
+        let chflags = |flag: &str| assert!(std::process::Command::new("chflags").arg(flag).arg(&layout).status().unwrap().success());
+        chflags("uchg"); // 잠긴 파일은 rename이 EPERM으로 실패한다. 미리 검사는 통과한다
+        let result = move_doc_at(&root, "a.dbml", "b.dbml");
+        chflags("nouchg"); // 단언 전에 풀어야 임시 폴더가 지워진다
+        assert!(result.unwrap_err().contains("되돌렸습니다"));
+        assert_eq!(names(&root), vec!["a.dbml", "a.dbml.layout.json"]);
+    }
+
+    #[test]
+    fn move_rejects_extension_change_layout_and_bad_targets() {
+        let root = temp_root();
+        write(&root, "a.dbml", "");
+        write(&root, ".git/keep", "");
+        for (from, to) in [
+            ("a.dbml", "a.excalidraw"),
+            ("a.dbml.layout.json", "b.dbml.layout.json"),
+            ("a.dbml", "missing/a.dbml"),
+            ("a.dbml", ".git/a.dbml"),
+            ("a.dbml", "../a.dbml"),
+            ("none.dbml", "b.dbml"),
+        ] {
+            assert!(move_doc_at(&root, from, to).is_err(), "거부해야 함: {from} → {to}");
+        }
+        assert!(root.join("a.dbml").exists());
+    }
+
+    #[test]
+    fn layout_name_too_long_is_refused_before_anything_moves() {
+        let root = temp_root();
+        write(&root, "a.dbml", "A");
+        write(&root, "a.dbml.layout.json", "{}");
+        let long = format!("{}.dbml", "x".repeat(245)); // 250바이트. 위치 파일 이름은 262바이트라 만들 수 없다
+        assert!(move_doc_at(&root, "a.dbml", &long).is_err());
+        assert_eq!(names(&root), vec!["a.dbml", "a.dbml.layout.json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn move_and_trash_do_not_follow_folder_links() {
+        let root = temp_root();
+        let outside = temp_root();
+        write(&root, "a.dbml", "");
+        write(&outside, "x.dbml", "");
+        std::os::unix::fs::symlink(&*outside, root.join("linked")).unwrap();
+        assert!(move_doc_at(&root, "a.dbml", "linked/a.dbml").is_err());
+        assert!(trash_at(&root, "linked/x.dbml").is_err());
+        assert!(trash_at(&root, "linked").is_err());
+        assert!(outside.join("x.dbml").exists() && root.join("a.dbml").exists());
+    }
+
+    #[test]
+    fn trash_rejects_bad_paths_without_touching_disk() {
+        let root = temp_root();
+        write(&root, "a.dbml", "");
+        write(&root, "a.dbml.layout.json", "{}");
+        for bad in ["", "../a.dbml", "/etc", "a.dbml.layout.json", "missing.dbml", ".git"] {
+            assert!(trash_at(&root, bad).is_err(), "거부해야 함: {bad:?}");
+        }
+        assert_eq!(names(&root), vec!["a.dbml", "a.dbml.layout.json"]);
+    }
+}

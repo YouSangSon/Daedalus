@@ -1,0 +1,10 @@
+// dialects: postgres
+// 지워지는 컬럼을 식으로 쓰는 이름 있는 인덱스. 다른 방언은 내보내기가 식 인덱스를 만들지 못한다
+Table users {
+  id int [pk]
+  email varchar(100)
+
+  indexes {
+    `lower(email)` [name: 'ix_lower']
+  }
+}

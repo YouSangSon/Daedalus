@@ -1,0 +1,40 @@
+{
+  "name": "daedalus",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "copy-fonts": "mkdir -p public && rm -rf public/fonts && cp -R node_modules/@excalidraw/excalidraw/dist/prod/fonts public/fonts",
+    "fetch-drawio": "sh scripts/fetch-drawio.sh",
+    "dev": "pnpm copy-fonts && pnpm fetch-drawio && vite",
+    "build": "pnpm copy-fonts && pnpm fetch-drawio && tsc && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@dbml/core": "13.1.1",
+    "@dbml/parse": "13.1.1",
+    "@excalidraw/excalidraw": "0.18.0-0d9da45",
+    "@tauri-apps/api": "~2.12.5",
+    "@xyflow/react": "13.1.0",
+    "codemirror": "6.0.2",
+    "elkjs": "0.12.2",
+    "html-to-image": "1.11.11",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^6.0.2",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16",
+    "vitest": "^5.1.2"
+  }
+}

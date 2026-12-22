@@ -1,0 +1,7 @@
+// dialects: postgres mssql oracle
+// 지워지는 컬럼을 쓰는 이름 없는 CHECK(becauseOf). MySQL은 큰따옴표를 문자열로 읽어 check-drop-column-plain이 맡는다
+Table t {
+  id int [pk]
+  old int [check: `"old" > 0`]
+  keep int [check: `"keep" > 0`]
+}

@@ -1,0 +1,9 @@
+Table a {
+  x int
+  y int
+}
+
+Table b {
+  id int [pk]
+  v int
+}

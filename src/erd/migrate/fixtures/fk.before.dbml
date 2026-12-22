@@ -1,0 +1,17 @@
+Table users {
+  id int [pk]
+}
+
+Table shops {
+  id int [pk]
+  owner_id int
+}
+
+Table orders {
+  id int [pk]
+  user_id int
+  shop_id int
+}
+
+Ref fk_user: orders.user_id > users.id [delete: cascade]
+Ref: orders.shop_id > shops.id

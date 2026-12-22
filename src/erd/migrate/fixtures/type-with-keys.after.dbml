@@ -1,0 +1,17 @@
+Table parents {
+  id decimal(18,0) [pk]
+  code varchar(20) [unique]
+}
+
+Table children {
+  id int [pk]
+  parent_id decimal(18,0)
+  parent_code varchar(20)
+
+  indexes {
+    parent_id [name: 'children_parent_id_idx']
+  }
+}
+
+Ref: children.parent_id > parents.id
+Ref: children.parent_code > parents.code

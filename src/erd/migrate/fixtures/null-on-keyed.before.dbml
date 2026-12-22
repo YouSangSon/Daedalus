@@ -1,0 +1,24 @@
+// 인덱스·유니크·외래키·기본값·enum이 걸린 컬럼의 NULL 허용만 바꾼다
+Enum e {
+  x
+  y
+}
+
+Table u {
+  id int [pk]
+}
+
+Table t {
+  id int [pk]
+  a int [unique]
+  c int
+  uid int
+  d int [default: 0]
+  s e
+
+  indexes {
+    c [name: 'idx_null_c']
+  }
+}
+
+Ref: t.uid > u.id

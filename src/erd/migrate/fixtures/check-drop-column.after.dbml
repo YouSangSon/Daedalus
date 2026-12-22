@@ -1,0 +1,5 @@
+// dialects: postgres mssql oracle
+Table t {
+  id int [pk]
+  keep int [check: `"keep" > 0`]
+}

@@ -1,0 +1,17 @@
+// dialects: postgres mysql mssql
+// Oracle 외래키는 유니크 인덱스(이름 있는 유니크)를 참조하지 못해(ORA-02270) 내보내기 SQL부터 실패한다. Oracle의 유니크 참조 다시 만들기는 type-with-keys가 맡는다
+Table a {
+  id int [pk]
+  k varchar(10)
+
+  indexes {
+    k [unique, name: 'a_k_uq']
+  }
+}
+
+Table b {
+  id int [pk]
+  ak varchar(10)
+}
+
+Ref: b.ak > a.k

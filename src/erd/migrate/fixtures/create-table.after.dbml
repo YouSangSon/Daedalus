@@ -1,0 +1,16 @@
+Table users {
+  id int [pk]
+}
+
+Table orders [note: '주문'] {
+  id int [pk, increment]
+  user_id int [not null]
+  code varchar(20) [unique, not null]
+  total decimal(10,2) [default: 0, note: '합계']
+  placed date
+  indexes {
+    (user_id, placed) [name: 'orders_user_placed']
+  }
+}
+
+Ref: orders.user_id > users.id

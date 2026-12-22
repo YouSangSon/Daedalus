@@ -1,0 +1,17 @@
+// dialects: postgres mssql oracle
+// 지워지는 컬럼 때문에만 바뀌는 것: 같은 이름으로 다시 정의한 유니크·CHECK, 대문자로 쓴 CHECK, enum 컬럼(SQL Server는 CHECK)
+// 같은 표의 이름 없는 CHECK도 바뀐다. 따옴표 식과 공백 있는 컬럼 이름. MySQL은 drop-column-held가 맡는다
+Table t {
+  id int [pk]
+  a int
+  n int
+
+  indexes {
+    a [unique, name: 'uq_ab']
+  }
+
+  checks {
+    `"a" > 0` [name: 'ck_ab']
+    `"n" > 1`
+  }
+}

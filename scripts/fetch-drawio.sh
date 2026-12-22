@@ -1,0 +1,37 @@
+#!/bin/sh
+# 공식 draw.io 편집기(webapp)를 public/drawio에 받는다(DESIGN 10.1). 버전과 해시를 고정하고, 같은 버전이 있으면 건너뛴다.
+set -eu
+cd "$(dirname "$0")/.." # DEST를 지우고 다시 풀므로, 어디서 실행해도 이 저장소의 public/drawio만 다룬다
+VERSION=32.8.3
+SHA256=2aaaa5f736f2db4ab25c24ded49869d00a631856bc7f54bb23a22478fbf65470
+DEST=public/drawio
+
+[ "$(cat "$DEST/VERSION" 2>/dev/null)" = "$VERSION" ] && exit 0
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+curl -fsSL -o "$TMP/draw.war" "https://github.com/jgraph/drawio/releases/download/v$VERSION/draw.war"
+echo "$SHA256  $TMP/draw.war" | shasum -a 256 -c - >/dev/null
+
+rm -rf "$DEST"
+# 오프라인 embed 모드에서 쓰지 않는 것은 뺀다: 서버 설정, 템플릿, 수식, 플러그인, 개발용 소스, 뷰어,
+# Mermaid·PlantUML, 클라우드 저장소, 협업, 다른 언어, 다른 페이지, 서비스 워커.
+unzip -q "$TMP/draw.war" -d "$DEST" -x 'WEB-INF/*' 'META-INF/*' 'templates/*' 'math4/*' 'plugins/*' 'connect/*' \
+  'js/diagramly/*' 'js/grapheditor/*' 'mxgraph/src/*' 'js/integrate.min.js' 'js/viewer.min.js' 'js/viewer-static.min.js' \
+  'js/plantuml/*' 'js/mermaid/*' 'js/onedrive/*' 'js/simplepeer/*' 'js/embed.dev.js' '*.map' 'service-worker.js' \
+  'workbox-*' '*.html' 'monday-app-association.json' 'resources/dia_*'
+unzip -q "$TMP/draw.war" index.html resources/dia_ko.txt -d "$DEST"
+
+# Tauri는 HTML 안의 <style>에 nonce를 달고 그 nonce를 CSP에 넣는다. 그러면 'unsafe-inline'이 꺼져
+# draw.io가 만드는 style 속성이 막히므로, 하나뿐인 인라인 <style>을 파일로 뺀다.
+awk -v css="$DEST/styles/daedalus-splash.css" '
+  /<style/ { print "\t<link rel=\"stylesheet\" type=\"text/css\" href=\"styles/daedalus-splash.css\">"; skip = 1; next }
+  /<\/style>/ { skip = 0; next }
+  skip { print > css; next }
+  { print }' "$DEST/index.html" > "$TMP/index.html"
+mv "$TMP/index.html" "$DEST/index.html"
+# 인라인 스크립트는 CSP가 막는다. </html>이 없으면 <style>을 옮기다 나머지까지 CSS로 빠진 것이다.
+if grep -q '<style' "$DEST/index.html" || grep '<script' "$DEST/index.html" | grep -qv 'src=' || ! grep -q '</html>' "$DEST/index.html"; then
+  echo "fetch-drawio: index.html에 인라인 <style>·<script>가 남았거나 내용이 잘렸습니다" >&2
+  exit 1
+fi
+echo "$VERSION" > "$DEST/VERSION"

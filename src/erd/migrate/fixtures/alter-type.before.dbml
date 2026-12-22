@@ -1,0 +1,6 @@
+Table products {
+  id int [pk]
+  name varchar(50)
+  price decimal(8,2)
+  qty int
+}

@@ -1,0 +1,7 @@
+// dialects: postgres mysql mssql
+// 지워지는 컬럼을 쓰는 이름 없는 CHECK(becauseOf). Oracle은 check-drop-column이 맡는다
+Table t {
+  id int [pk]
+  old int [check: `old > 0`]
+  keep int [check: `keep > 0`]
+}

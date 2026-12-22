@@ -1,0 +1,17 @@
+Table parents {
+  id int [pk]
+  code varchar(10) [unique]
+}
+
+Table children {
+  id int [pk]
+  parent_id int
+  parent_code varchar(10)
+
+  indexes {
+    parent_id [name: 'children_parent_id_idx']
+  }
+}
+
+Ref: children.parent_id > parents.id
+Ref: children.parent_code > parents.code

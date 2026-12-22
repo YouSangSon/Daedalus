@@ -1,0 +1,10 @@
+Table core.users {
+  id int [pk]
+}
+
+Table sales.orders {
+  id int [pk]
+  user_id int
+}
+
+Ref: sales.orders.user_id > core.users.id

@@ -1,0 +1,11 @@
+Table accounts {
+  id int [pk]
+  uuid varchar(36) [not null]
+}
+
+Table sessions {
+  id int [pk]
+  account_id int
+}
+
+Ref: sessions.account_id > accounts.id

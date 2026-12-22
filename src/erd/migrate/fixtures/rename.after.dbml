@@ -1,0 +1,9 @@
+Table people {
+  id int [pk]
+  display_name varchar(100)
+}
+
+Table new_logs {
+  id int [pk]
+  body varchar(200)
+}

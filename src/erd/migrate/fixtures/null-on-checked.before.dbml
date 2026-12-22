@@ -1,0 +1,11 @@
+// dialects: postgres mysql mssql
+// CHECK가 걸린 컬럼의 NULL 허용만 바꾼다. 식에 따옴표가 없어 Oracle은 null-on-checked-quoted가 맡는다
+Table t {
+  id int [pk]
+  q int [check: `q > 0`]
+  r int
+
+  checks {
+    `r < 100` [name: 'r_max']
+  }
+}

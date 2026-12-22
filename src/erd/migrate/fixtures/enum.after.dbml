@@ -1,0 +1,17 @@
+Enum status {
+  active
+  pending
+  inactive
+}
+
+Enum role {
+  admin
+  member
+}
+
+Table t {
+  id int [pk]
+  st status
+  r role
+  k varchar(10)
+}
