@@ -23,6 +23,12 @@ const NEW_DOC: Record<DocKind, { ext: string; text: string }> = {
   },
 };
 
+// 복구본이 남은 문서. 위치 파일의 복구본은 그 ERD로 친다.
+const draftedDocs = async () => (await api.listDrafts()).map((p) => p.replace(/\.layout\.json$/, ""));
+// APFS는 대소문자와 한글 정규화만 다른 이름을 같은 파일로 본다
+const sameName = (p: string) => p.normalize("NFC").toLowerCase();
+const draftOf = async (path: string) => (await draftedDocs()).find((p) => sameName(p) === sameName(path));
+
 export default function App() {
   const [workspace, setWorkspace] = useState<Workspace | null | undefined>(undefined); // undefined: 복원 중
   const list = useSyncExternalStore(docList.subscribe, docList.getState);
@@ -44,6 +50,18 @@ export default function App() {
   }, [notice]);
   useEffect(() => void (docList.onError = report), [report]);
 
+  /** 지난번에 저장하지 못한 문서를 탭으로 연다 (DESIGN 31.2). 위치 파일의 복구본은 그 ERD 탭이 보여 준다. */
+  const openDrafts = useCallback(async () => {
+    try {
+      const paths = await draftedDocs();
+      if (paths.length === 0) return;
+      setTabs((open) => [...new Set([...open, ...paths])]);
+      setActive(paths[0]);
+    } catch (e) {
+      report(e);
+    }
+  }, [report]);
+
   /** 열린 문서를 모두 저장한다. 충돌 등으로 남은 내용이 있으면 그 탭을 보여 주고 false. */
   const saveAll = useCallback(async () => {
     await flushAll();
@@ -57,12 +75,14 @@ export default function App() {
   useEffect(() => {
     api.restoreWorkspace().then((restored) => {
       setWorkspace(restored);
-      if (restored) docList.open();
+      if (!restored) return;
+      docList.open();
+      void openDrafts();
     }, (e) => {
       setWorkspace(null);
       report(e);
     });
-  }, [report]);
+  }, [openDrafts, report]);
 
   // 창 닫기 버튼과 직접 만든 Quit 메뉴 (8.3). 저장하지 못한 내용이 있으면 종료하지 않는다.
   useEffect(() => {
@@ -98,6 +118,7 @@ export default function App() {
     setWorkspace(picked);
     setNotice(null);
     docList.open();
+    void openDrafts();
   }
 
   function openDoc(path: string) {
@@ -114,6 +135,15 @@ export default function App() {
     setTabs((open) => open.filter((p) => p !== path));
   }
 
+  /** 저장하지 못한 내용이 남은 이름에 다른 문서를 두지 않는다. 두면 옛 복구본이 새 문서 위에 뜬다. 남아 있으면 그 탭을 보여 주고 true. */
+  async function heldByDraft(path: string) {
+    const draft = await draftOf(path);
+    if (draft === undefined) return false;
+    openDoc(draft);
+    setNotice(`${draft}에 저장하지 못한 내용이 남아 있습니다. 그 탭의 배너에서 먼저 정리해 주세요.`);
+    return true;
+  }
+
   /** 새 문서를 만들어 연다. 있는 파일은 덮어쓰지 않는다. numbered면 "이름 2", "이름 3"…으로 비어 있는 이름을 찾는다. */
   async function createDoc(kind: DocKind, name: string, text = NEW_DOC[kind].text, numbered = false) {
     let path = "";
@@ -125,6 +155,8 @@ export default function App() {
         return false;
       }
       try {
+        if (numbered && (await draftOf(path)) !== undefined) continue;
+        if (!numbered && (await heldByDraft(path))) return false;
         const result = await api.saveDoc(path, text, null);
         if (result.status === "saved") break;
       } catch (e) {
@@ -185,7 +217,17 @@ export default function App() {
     }
     const kind = list.listing.docs.find((d) => d.path === from)?.kind;
     if (!kind) return false; // 그 사이 목록에서 사라졌다
-    const moved = await relocate(affectedTabs(tabs, from, false), moveItem(from, to, kind), () => api.moveDoc(from, to), () => {
+    try {
+      if (await heldByDraft(to)) return false;
+    } catch (e) {
+      report(e);
+      return false;
+    }
+    const moved = await relocate(affectedTabs(tabs, from, false), moveItem(from, to, kind), async () => {
+      // 탭이 읽기 실패 상태면 저장할 것이 없다고 나와 여기까지 온다. 옮기면 복구본이 옛 이름에 남는다
+      if ((await draftOf(from)) !== undefined) throw new Error(`${from}에 저장하지 못한 내용이 남아 있어 옮기지 않았습니다.`);
+      await api.moveDoc(from, to);
+    }, () => {
       setTabs((open) => open.map((p) => (p === from ? to : p)));
       setActive((a) => (a === from ? to : a));
     });

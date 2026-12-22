@@ -1,4 +1,5 @@
 mod dialogs;
+mod drafts;
 mod git;
 mod workspace;
 
@@ -106,6 +107,10 @@ pub fn run() {
             workspace::folder_contents,
             workspace::move_doc,
             workspace::trash,
+            drafts::save_draft,
+            drafts::read_draft,
+            drafts::clear_draft,
+            drafts::list_drafts,
             dialogs::pick_workspace,
             dialogs::import_sql_file,
             dialogs::export_file,

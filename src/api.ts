@@ -27,6 +27,11 @@ export interface ImportedFile {
   name: string; // 확장자를 뺀 파일 이름
   text: string;
 }
+/** 저장하지 못한 입력의 복구본. savedAt은 쓴 시각(ms) */
+export interface Draft {
+  text: string;
+  savedAt: number;
+}
 export type SaveResult =
   | { status: "saved"; version: string }
   | { status: "conflict"; diskVersion: string | null };
@@ -50,6 +55,10 @@ export const api = {
   /** root를 주면 지금 작업 폴더가 그것일 때만 저장한다. */
   saveDoc: (path: string, text: string, baseVersion: string | null, root?: string) =>
     invoke<SaveResult>("save_doc", { path, text, baseVersion, root }),
+  saveDraft: (path: string, text: string) => invoke<void>("save_draft", { path, text }),
+  readDraft: (path: string) => invoke<Draft | null>("read_draft", { path }),
+  clearDraft: (path: string) => invoke<void>("clear_draft", { path }),
+  listDrafts: () => invoke<string[]>("list_drafts"),
   importSqlFile: () => invoke<ImportedFile | null>("import_sql_file"),
   gitLog: (path: string) => invoke<GitLog>("git_log", { path }),
   gitFile: (commit: string, path: string) => invoke<string>("git_file", { commit, path }),

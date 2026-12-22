@@ -112,7 +112,7 @@ pub fn save_doc_at(root: &Path, rel: &str, text: &str, base_version: Option<&str
 
 /// 같은 폴더의 임시 파일에 쓰고 fsync한 뒤 rename한다. 쓰는 도중 죽어도 원본은 이전 내용 그대로다.
 /// 돌려주는 버전은 우리가 쓴 파일 핸들에서 읽는다. rename은 수정 시각을 바꾸지 않는다.
-fn write_atomic(path: &Path, text: &str) -> io::Result<String> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<String> {
     let dir = path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다");
     let name = path.file_name().expect("resolve가 파일 이름을 확인했다").to_string_lossy();
     let tmp = dir.join(format!(".{name}.daedalus-tmp"));
@@ -438,7 +438,7 @@ pub(crate) fn open_root(state: &WorkspaceState) -> Result<std::sync::MutexGuard<
 
 /// 읽기와 목록은 잠금을 쥐지 않는다. 큰 폴더를 훑는 동안 저장이 밀리지 않게 하기 위해서다.
 /// 저장이 rename으로 끝나므로 잠금 없이 읽어도 반쯤 쓴 파일을 보지 않는다.
-fn current_root(state: &WorkspaceState) -> Result<PathBuf, String> {
+pub(crate) fn current_root(state: &WorkspaceState) -> Result<PathBuf, String> {
     open_root(state)?.clone().ok_or_else(|| "작업 폴더가 열려 있지 않습니다".to_string())
 }
 
@@ -508,12 +508,12 @@ pub async fn save_doc(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// 테스트가 끝나면 스스로 지워지는 임시 작업 폴더.
-    struct TempRoot(PathBuf);
+    pub(crate) struct TempRoot(PathBuf);
     impl std::ops::Deref for TempRoot {
         type Target = Path;
         fn deref(&self) -> &Path {
@@ -526,7 +526,7 @@ mod tests {
         }
     }
 
-    fn temp_root() -> TempRoot {
+    pub(crate) fn temp_root() -> TempRoot {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("daedalus-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         fs::create_dir_all(&dir).unwrap();

@@ -12,6 +12,10 @@ function memoryDisk(text: string | null) {
     readGate: null as Promise<void> | null,
     failNext: false,
     failRead: false,
+    draft: null as string | null,
+    draftLog: [] as string[], // 복구본 쓰기와 지우기의 순서
+    draftGate: null as Promise<void> | null,
+    failDraft: false,
     editOutside(next: string | null) {
       disk.file = next === null ? null : { text: next, version: `outside${++n}` };
     },
@@ -31,7 +35,19 @@ function memoryDisk(text: string | null) {
         if (current !== base) return { status: "conflict", diskVersion: current };
         disk.file = { text: next, version: `v${++n}` };
         disk.saves.push(next);
+        disk.draftLog.push(`저장 ${next}`);
         return { status: "saved", version: disk.file.version };
+      },
+      readDraft: async () => (disk.draft === null ? null : { text: disk.draft, savedAt: 1000 }),
+      saveDraft: async (_path: string, text: string) => {
+        await disk.draftGate;
+        if (disk.failDraft) throw new Error("앱 데이터 폴더에 쓸 수 없음");
+        disk.draft = text;
+        disk.draftLog.push(`복구본 ${text}`);
+      },
+      clearDraft: async () => {
+        disk.draft = null;
+        disk.draftLog.push("지움");
       },
     },
   };
@@ -277,5 +293,161 @@ describe("옮기기·삭제 동안 멈춤 (DESIGN 26.1)", () => {
     doc.thaw();
     await vi.advanceTimersByTimeAsync(500);
     expect(disk.saves).toEqual(["kept"]);
+  });
+});
+
+describe("복구본", () => {
+  /** 앱이 꺼졌다 다시 켜진 것처럼 같은 디스크를 새로 연다. */
+  async function reopened(disk: ReturnType<typeof memoryDisk>) {
+    const doc = new DocController("a.dbml", disk.store, 500);
+    await doc.load();
+    return doc;
+  }
+  async function conflicted() {
+    const { disk, doc } = await opened("처음");
+    doc.schedule("내 것");
+    disk.editOutside("밖에서");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(problemOf(doc.getState())).toMatchObject({ kind: "conflict" });
+    return { disk, doc };
+  }
+
+  it("평소 저장에서는 복구본을 만들지 않는다", async () => {
+    const { disk, doc } = await opened("");
+    doc.schedule("a");
+    await doc.flush();
+    expect(disk.draftLog).toEqual(["저장 a"]);
+  });
+
+  it("충돌 중 입력이 꺼진 뒤에도 남고, 고르기 전에는 디스크를 건드리지 않는다", async () => {
+    const { disk, doc } = await conflicted();
+    expect(disk.draft).toBe("내 것");
+    doc.schedule("내 것 더");
+    await vi.advanceTimersByTimeAsync(500);
+    const next = await reopened(disk);
+    expect(next.getState()).toMatchObject({ initial: "내 것 더", problem: { kind: "conflict", recoveredAt: 1000 } });
+    expect(next.hasUnsaved).toBe(true);
+    await next.flush();
+    expect(disk.file?.text).toBe("밖에서");
+  });
+
+  it("충돌 중 0.5초 안에 종료를 시도해도 마지막 입력이 남는다", async () => {
+    const { disk, doc } = await conflicted();
+    doc.schedule("마지막");
+    await doc.flush();
+    expect(disk.draft).toBe("마지막");
+  });
+
+  it("창이 포커스를 받아 충돌을 알게 됐을 때도 바로 남긴다", async () => {
+    const { disk, doc } = await opened("처음");
+    doc.schedule("내 것");
+    disk.editOutside("밖에서");
+    await doc.checkDisk();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(disk.draft).toBe("내 것");
+  });
+
+  it("되살린 내용으로 덮어쓰면 디스크에 쓰고 복구본을 지운다", async () => {
+    const { disk } = await conflicted();
+    const next = await reopened(disk);
+    await next.overwriteDisk();
+    expect(disk.file?.text).toBe("내 것");
+    expect(disk.draft).toBeNull();
+    expect(problemOf(next.getState())).toBeNull();
+  });
+
+  it("디스크에서 사라진 문서의 복구본은 덮어쓰기로 다시 만든다", async () => {
+    const { disk } = await conflicted();
+    disk.editOutside(null);
+    const next = await reopened(disk);
+    expect(problemOf(next.getState())).toMatchObject({ diskVersion: null, recoveredAt: 1000 });
+    await next.overwriteDisk();
+    expect(disk.file?.text).toBe("내 것");
+  });
+
+  it("디스크 내용을 고르면 복구본을 지우고, 읽지 못하면 남긴다", async () => {
+    const { disk, doc } = await conflicted();
+    disk.failRead = true;
+    await doc.reloadFromDisk();
+    expect(disk.draft).toBe("내 것");
+    expect(doc.getState()).toMatchObject({ status: "loadFailed", message: expect.stringContaining("복구본에 남아") });
+    disk.failRead = false;
+    await doc.load(); // "다시 읽기"는 복구본부터 다시 보여 준다
+    expect(doc.getState()).toMatchObject({ initial: "내 것", problem: { recoveredAt: 1000 } });
+    await doc.reloadFromDisk();
+    expect(doc.getState()).toMatchObject({ initial: "밖에서", problem: null });
+    expect(disk.draft).toBeNull();
+  });
+
+  it("디스크와 같은 복구본은 지우고 평소처럼 연다", async () => {
+    const disk = memoryDisk("같음");
+    disk.draft = "같음";
+    const doc = await reopened(disk);
+    expect(problemOf(doc.getState())).toBeNull();
+    expect(disk.draft).toBeNull();
+  });
+
+  it("다시 저장할 때 복구본을 새 내용으로 맞춘 뒤 저장하고 지운다. 사이에 꺼져도 낡은 내용이 돌아오지 않는다", async () => {
+    const { disk, doc } = await opened("");
+    disk.failNext = true;
+    doc.schedule("옛것");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(problemOf(doc.getState())).toMatchObject({ kind: "saveFailed" });
+    doc.schedule("새것");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(disk.draftLog).toEqual(["복구본 옛것", "복구본 새것", "저장 새것", "지움"]);
+  });
+
+  it("늦게 끝난 복구본 쓰기가 저장 뒤에 되살아나지 않는다", async () => {
+    const { disk, doc } = await opened("");
+    let release!: () => void;
+    disk.draftGate = new Promise((r) => (release = r));
+    disk.failNext = true;
+    doc.schedule("a");
+    await vi.advanceTimersByTimeAsync(500); // 저장 실패 → 복구본 쓰기가 멈춰 있다
+    doc.schedule("ab");
+    await vi.advanceTimersByTimeAsync(500);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(disk.file?.text).toBe("ab");
+    expect(disk.draft).toBeNull();
+  });
+
+  it("복구본을 쓰는 중에 디스크 내용을 골라도 되살아나지 않는다", async () => {
+    const { disk, doc } = await conflicted();
+    let release!: () => void;
+    disk.draftGate = new Promise((r) => (release = r));
+    doc.schedule("늦은 입력");
+    await vi.advanceTimersByTimeAsync(500);
+    const reload = doc.reloadFromDisk();
+    release();
+    await reload;
+    expect(disk.draft).toBeNull();
+    expect(doc.getState()).toMatchObject({ initial: "밖에서", problem: null });
+  });
+
+  it("되살린 내용의 덮어쓰기가 다시 충돌해도 최신 입력이 남는다", async () => {
+    const { disk } = await conflicted();
+    const next = await reopened(disk);
+    next.schedule("고친 것");
+    disk.editOutside("또 밖에서");
+    await next.overwriteDisk();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(disk.file?.text).toBe("또 밖에서");
+    expect((await reopened(disk)).getState()).toMatchObject({ initial: "고친 것", problem: { kind: "conflict" } });
+  });
+
+  it("복구본을 쓰지 못하면 알리고, 저장과 다음 복구본은 막지 않는다", async () => {
+    const { disk, doc } = await opened("처음");
+    disk.failDraft = true;
+    doc.schedule(() => "내 것");
+    disk.editOutside("밖에서");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(problemOf(doc.getState())).toMatchObject({ kind: "conflict", draftFailed: true });
+    disk.failDraft = false;
+    doc.schedule("내 것 더");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(problemOf(doc.getState())).toMatchObject({ draftFailed: false });
+    expect(disk.draft).toBe("내 것 더");
   });
 });

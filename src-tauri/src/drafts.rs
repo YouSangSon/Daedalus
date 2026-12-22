@@ -1,0 +1,160 @@
+//! 저장하지 못한 입력의 복구본 (DESIGN 31.2). 앱 데이터 폴더의 `recovery/<문서의 절대 경로>`에 원문 그대로 둔다.
+//! 언제 쓰고 지울지는 프런트엔드의 DocController가 정한다. 여기서는 경로를 검사하고 파일만 다룬다.
+
+use crate::workspace::{current_root, resolve, write_atomic, WorkspaceState};
+use std::fs;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    pub text: String,
+    /// 복구본을 쓴 시각(ms). 디스크의 파일이 더 새것인지 사용자가 견줄 수 있게 한다.
+    pub saved_at: u64,
+}
+
+/// 작업 폴더의 복구본이 모이는 폴더. 절대 경로를 그대로 옮겨 다른 작업 폴더의 같은 이름과 섞이지 않게 한다.
+/// 앞의 `/`를 떼지 않으면 `join`이 `recovery`를 버리고 원본 경로를 돌려준다.
+fn drafts_of(recovery: &Path, root: &Path) -> PathBuf {
+    recovery.join(root.strip_prefix("/").expect("작업 폴더는 절대 경로다"))
+}
+
+fn draft_path(recovery: &Path, root: &Path, rel: &str) -> Result<PathBuf, String> {
+    resolve(&drafts_of(recovery, root), rel)
+}
+
+pub fn save_draft_at(recovery: &Path, root: &Path, rel: &str, text: &str) -> Result<(), String> {
+    let path = draft_path(recovery, root, rel)?;
+    // 문서 내용이 그대로 들어가므로 사용자만 열 수 있게 한다. 새로 만드는 폴더에만 적용된다
+    let dir = path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다");
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())?;
+    write_atomic(&path, text).map(|_| ()).map_err(|e| e.to_string())
+}
+
+pub fn read_draft_at(recovery: &Path, root: &Path, rel: &str) -> Result<Option<Draft>, String> {
+    let path = draft_path(recovery, root, rel)?;
+    let read = || -> io::Result<Draft> {
+        let modified = fs::metadata(&path)?.modified()?.duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
+        Ok(Draft { text: fs::read_to_string(&path)?, saved_at: modified.as_millis() as u64 })
+    };
+    match read() {
+        Ok(draft) => Ok(Some(draft)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn clear_draft_at(recovery: &Path, root: &Path, rel: &str) -> Result<(), String> {
+    match fs::remove_file(draft_path(recovery, root, rel)?) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// 작업 폴더 아래 문서의 복구본 경로. 쓰다 만 임시 파일은 이름이 점으로 시작해 resolve가 거른다.
+pub fn list_drafts_at(recovery: &Path, root: &Path) -> Result<Vec<String>, String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                walk(base, &entry.path(), out)?;
+                continue;
+            }
+            let path = entry.path();
+            let rel = path.strip_prefix(base).expect("base 아래를 훑는다").to_string_lossy();
+            if resolve(base, &rel).is_ok() {
+                out.push(rel.into_owned());
+            }
+        }
+        Ok(())
+    }
+    let base = drafts_of(recovery, root);
+    let mut out = Vec::new();
+    match walk(&base, &base, &mut out) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn recovery_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("recovery"))
+}
+
+#[tauri::command]
+pub async fn save_draft(app: AppHandle, state: State<'_, WorkspaceState>, path: String, text: String) -> Result<(), String> {
+    save_draft_at(&recovery_dir(&app)?, &current_root(&state)?, &path, &text)
+}
+
+#[tauri::command]
+pub async fn read_draft(app: AppHandle, state: State<'_, WorkspaceState>, path: String) -> Result<Option<Draft>, String> {
+    read_draft_at(&recovery_dir(&app)?, &current_root(&state)?, &path)
+}
+
+#[tauri::command]
+pub async fn clear_draft(app: AppHandle, state: State<'_, WorkspaceState>, path: String) -> Result<(), String> {
+    clear_draft_at(&recovery_dir(&app)?, &current_root(&state)?, &path)
+}
+
+#[tauri::command]
+pub async fn list_drafts(app: AppHandle, state: State<'_, WorkspaceState>) -> Result<Vec<String>, String> {
+    list_drafts_at(&recovery_dir(&app)?, &current_root(&state)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::tests::temp_root;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn draft_round_trip_keeps_the_text_and_stays_private() {
+        let tmp = temp_root();
+        let (recovery, root) = (tmp.join("recovery"), Path::new("/ws/한글 폴더"));
+        assert_eq!(read_draft_at(&recovery, root, "a/b.dbml").unwrap(), None);
+        assert_eq!(list_drafts_at(&recovery, root).unwrap(), Vec::<String>::new());
+        clear_draft_at(&recovery, root, "a/b.dbml").unwrap(); // 없어도 성공
+        save_draft_at(&recovery, root, "a/b.dbml", "첫 줄\r\n둘째").unwrap();
+        save_draft_at(&recovery, root, "a/b.dbml", "나중").unwrap();
+        save_draft_at(&recovery, root, "a/b.dbml.layout.json", "{}").unwrap();
+        let draft = read_draft_at(&recovery, root, "a/b.dbml").unwrap().unwrap();
+        assert_eq!(draft.text, "나중");
+        assert!(draft.saved_at > 1_700_000_000_000);
+        assert_eq!(fs::metadata(&recovery).unwrap().permissions().mode() & 0o777, 0o700);
+        fs::write(drafts_of(&recovery, root).join("a/.c.dbml.daedalus-tmp"), "").unwrap();
+        assert_eq!(list_drafts_at(&recovery, root).unwrap(), vec!["a/b.dbml", "a/b.dbml.layout.json"]);
+        clear_draft_at(&recovery, root, "a/b.dbml").unwrap();
+        assert_eq!(read_draft_at(&recovery, root, "a/b.dbml").unwrap(), None);
+    }
+
+    #[test]
+    fn saving_and_clearing_a_draft_never_touches_the_document() {
+        let (recovery, root) = (temp_root(), temp_root());
+        fs::write(root.join("a.dbml"), "original").unwrap();
+        save_draft_at(&recovery, &root, "a.dbml", "draft").unwrap();
+        assert_eq!(fs::read_to_string(root.join("a.dbml")).unwrap(), "original");
+        clear_draft_at(&recovery, &root, "a.dbml").unwrap();
+        assert_eq!(fs::read_to_string(root.join("a.dbml")).unwrap(), "original");
+    }
+
+    #[test]
+    fn drafts_do_not_leak_between_workspaces_or_out_of_recovery() {
+        let tmp = temp_root();
+        let recovery = tmp.join("recovery");
+        save_draft_at(&recovery, Path::new("/ws/one"), "a.dbml", "1").unwrap();
+        assert_eq!(read_draft_at(&recovery, Path::new("/ws/two"), "a.dbml").unwrap(), None);
+        assert_eq!(list_drafts_at(&recovery, Path::new("/ws/two")).unwrap(), Vec::<String>::new());
+        // 상위 폴더를 열면 같은 파일이므로 보인다
+        assert_eq!(list_drafts_at(&recovery, Path::new("/ws")).unwrap(), vec!["one/a.dbml"]);
+        for bad in ["../x.dbml", "/etc/x.dbml", "a.txt", "", ".hidden.dbml"] {
+            assert!(save_draft_at(&recovery, Path::new("/ws/one"), bad, "x").is_err(), "거부해야 함: {bad:?}");
+            assert!(clear_draft_at(&recovery, Path::new("/ws/one"), bad).is_err(), "거부해야 함: {bad:?}");
+        }
+    }
+}

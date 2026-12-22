@@ -1,6 +1,7 @@
 // draw.io 탭: 공식 draw.io 편집기(public/drawio)를 같은 출처 iframe으로 띄우고, embed 메시지로 열기·자동 저장·내보내기를 잇는다 (DESIGN 10.1).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { blockReloadMenu } from "../app/contextMenu";
 import { DocNotOpen, DocProblem } from "../app/DocStatus";
 import { useDocument, type DocController } from "../app/useDocument";
 import { drawioProblem, exportBytes } from "./drawioFile";
@@ -77,6 +78,7 @@ function Diagram({ xml, doc, title, active }: { xml: string; doc: DocController;
             return;
           }
           requested = true;
+          blockReloadMenu(editor as Window);
           ui.handleError = function (...args) {
             failed = true;
             return original.apply(this, args);

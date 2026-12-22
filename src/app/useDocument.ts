@@ -1,10 +1,11 @@
 // 문서 1개의 읽기, 자동 저장, 충돌 상태 (DESIGN 8.1·8.2).
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { api, type DocSnapshot, type SaveResult } from "../api";
+import { api, type DocSnapshot, type Draft, type SaveResult } from "../api";
 
 export type SyncProblem =
-  | { kind: "conflict"; diskVersion: string | null } // null: 디스크에서 파일이 사라짐. 자동 저장을 멈춘다
-  | { kind: "saveFailed"; message: string }; // 다음 입력이나 flush에서 다시 시도한다
+  // diskVersion이 null: 디스크에서 파일이 사라짐. 자동 저장을 멈춘다. recoveredAt: 지난번에 남긴 복구본을 연 것이고, 그 복구본을 쓴 시각(ms)이다
+  | { kind: "conflict"; diskVersion: string | null; recoveredAt?: number; draftFailed?: boolean }
+  | { kind: "saveFailed"; message: string; draftFailed?: boolean }; // 다음 입력이나 flush에서 다시 시도한다
 
 export type DocState =
   | { status: "loading" }
@@ -15,6 +16,10 @@ export type DocState =
 export interface DocStore {
   readDoc(path: string): Promise<DocSnapshot | null>;
   saveDoc(path: string, text: string, baseVersion: string | null): Promise<SaveResult>;
+  // 디스크에 쓰지 못한 입력의 복구본 (DESIGN 31.2)
+  readDraft(path: string): Promise<Draft | null>;
+  saveDraft(path: string, text: string): Promise<void>;
+  clearDraft(path: string): Promise<void>;
 }
 
 export const SAVE_DELAY_MS = 500;
@@ -31,6 +36,9 @@ export class DocController {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private saving: Promise<void> | null = null;
   private frozen = false; // 파일을 옮기거나 지우는 동안과 그 뒤. 옛 경로에 저장하지 않는다 (DESIGN 26.1)
+  private draft: string | null = null; // 복구본 파일에 든 내용. null이면 없다
+  private draftTimer: ReturnType<typeof setTimeout> | undefined;
+  private draftWork: Promise<void> = Promise.resolve(); // 복구본 쓰기와 지우기를 한 줄로 세운다
   private listeners = new Set<() => void>();
 
   constructor(
@@ -48,21 +56,37 @@ export class DocController {
     return this.pending !== null;
   }
 
-  load() {
-    return this.replaceWithDisk();
+  /** 디스크에서 연다. 지난번에 저장하지 못한 복구본이 있으면 그것을 충돌 상태로 열어 사용자가 고르게 한다. */
+  async load() {
+    await this.leaveOpen();
+    const draft = await this.store.readDraft(this.path).catch((e) => (console.warn("복구본을 읽지 못했습니다", e), null));
+    this.draft = draft?.text ?? null;
+    const snapshot = await this.readDisk();
+    if (snapshot === undefined) return;
+    if (draft !== null && draft.text !== snapshot?.text) {
+      return this.adopt(draft.text, snapshot?.version ?? null, draft.savedAt);
+    }
+    this.adoptDisk(snapshot);
+    await this.dropDraft();
   }
 
   schedule(text: Pending) {
     this.pending = text;
-    if (!this.canSave()) return; // 충돌 중에는 내용만 기억하고 디스크는 건드리지 않는다
+    if (!this.canSave()) {
+      // 충돌 중에는 디스크를 건드리지 않고 복구본만 남긴다
+      clearTimeout(this.draftTimer);
+      this.draftTimer = setTimeout(() => void this.keepDraft(), this.delayMs);
+      return;
+    }
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.drain(), this.delayMs);
   }
 
   /** 대기 중인 저장을 즉시 실행한다 (탭 닫기, 앱 종료). */
-  flush() {
+  async flush() {
     clearTimeout(this.timer);
-    return this.drain();
+    await this.drain();
+    if (this.pending !== null) await this.keepDraft(); // 종료가 막힌 뒤 Dock으로 끄더라도 마지막 입력이 남게 한다
   }
 
   /** 저장을 멈추고 진행 중인 저장이 끝나길 기다린다. 이후 입력은 기억만 한다. */
@@ -78,12 +102,13 @@ export class DocController {
     if (this.pending !== null) this.schedule(this.pending);
   }
 
-  /** 내 변경을 버리고 디스크 내용을 쓴다. 충돌·저장 실패·읽기 실패에서 빠져나오는 길이다. */
+  /** 내 변경과 복구본을 버리고 디스크 내용을 쓴다. 사용자가 고를 때만 부른다. 디스크를 읽지 못하면 복구본은 남긴다. */
   async reloadFromDisk() {
-    this.pending = null;
-    this.set({ status: "loading" }); // 읽는 동안 덮어쓰기를 받지 않는다
-    await this.saving; // 진행 중인 저장이 있으면 끝난 뒤의 디스크를 읽는다
-    await this.replaceWithDisk();
+    await this.leaveOpen();
+    const snapshot = await this.readDisk();
+    if (snapshot === undefined) return;
+    this.adoptDisk(snapshot);
+    await this.dropDraft();
   }
 
   async overwriteDisk() {
@@ -105,8 +130,9 @@ export class DocController {
     if (this.pending !== null) {
       clearTimeout(this.timer);
       this.setOpen({ kind: "conflict", diskVersion });
+      void this.keepDraft();
     } else {
-      this.adopt(snapshot);
+      this.adoptDisk(snapshot);
     }
   }
 
@@ -131,39 +157,114 @@ export class DocController {
       try {
         // 함수로 넘긴 내용을 만들다 실패해도 저장 실패로 보여 준다. 아니면 탭 닫기·종료가 말없이 막힌다.
         text = typeof next === "function" ? next() : next;
+        await this.refreshDraft(text);
+        if (this.state.status !== "open") return;
         result = await this.store.saveDoc(this.path, text, this.base);
       } catch (e) {
         if (this.state.status !== "open") return; // 그 사이 디스크 내용으로 바꾸기로 했다
         this.pending ??= next;
         this.setOpen({ kind: "saveFailed", message: String(e) });
+        void this.keepDraft();
         return;
       }
       if (this.state.status !== "open") return;
       if (result.status === "conflict") {
         this.pending ??= text;
         this.setOpen({ kind: "conflict", diskVersion: result.diskVersion });
+        void this.keepDraft();
         return;
       }
       this.base = result.version;
       if (this.state.status === "open" && this.state.problem) this.setOpen(null);
+      await this.dropDraft();
     }
   }
 
-  private async replaceWithDisk() {
+  /** 다시 읽기 전: 읽는 동안 덮어쓰기를 받지 않고, 진행 중인 저장과 복구본 쓰기가 끝난 뒤의 디스크를 읽게 한다. */
+  private async leaveOpen() {
     clearTimeout(this.timer);
+    clearTimeout(this.draftTimer);
+    this.pending = null;
+    this.set({ status: "loading" });
+    await this.saving;
+    await this.draftWork;
+  }
+
+  /** 읽지 못하면 그 상태로 바꾸고 undefined를 돌려준다. */
+  private async readDisk() {
     try {
-      this.adopt(await this.store.readDoc(this.path));
+      return await this.store.readDoc(this.path);
     } catch (e) {
-      this.set({ status: "loadFailed", message: String(e) });
+      const kept = this.draft === null ? "" : " (저장하지 못했던 내용은 복구본에 남아 있습니다)";
+      this.set({ status: "loadFailed", message: String(e) + kept });
+      return undefined;
     }
   }
 
-  private adopt(snapshot: DocSnapshot | null) {
-    this.base = snapshot?.version ?? null;
-    this.pending = null;
-    this.initial = snapshot?.text ?? null;
+  // 복구본 일은 한 줄로 세우고, 차례가 왔을 때의 상태를 본다. 늦은 쓰기가 지운 복구본을 되살리지 않는다.
+  // 한 단계의 실패가 뒤의 단계를 막지 않게 각자 잡는다.
+  private queueDraft(work: () => Promise<void>) {
+    return (this.draftWork = this.draftWork.then(work));
+  }
+
+  /** 디스크에 쓰지 못한 지금 내용을 복구본에 남긴다. 실패하면 배너로 알린다. */
+  private keepDraft() {
+    return this.queueDraft(async () => {
+      if (this.pending === null || this.state.status !== "open" || !this.state.problem) return;
+      let draftFailed = false;
+      try {
+        const text = typeof this.pending === "function" ? this.pending() : this.pending;
+        if (text !== this.draft) {
+          await this.store.saveDraft(this.path, text);
+          this.draft = text;
+        }
+      } catch (e) {
+        console.warn("복구본을 남기지 못했습니다", e);
+        draftFailed = true;
+      }
+      const { state } = this;
+      if (state.status === "open" && state.problem && (state.problem.draftFailed ?? false) !== draftFailed) {
+        this.setOpen({ ...state.problem, draftFailed });
+      }
+    });
+  }
+
+  /** 복구본이 있으면 저장할 내용으로 먼저 맞춘다. 저장한 뒤 지우기 전에 꺼져도, 낡은 복구본이 새 디스크 위에 다시 나타나지 않는다. */
+  private refreshDraft(text: string) {
+    return this.queueDraft(async () => {
+      if (this.draft === null || this.draft === text) return;
+      try {
+        await this.store.saveDraft(this.path, text);
+        this.draft = text;
+      } catch (e) {
+        console.warn("복구본을 갱신하지 못했습니다", e);
+      }
+    });
+  }
+
+  private dropDraft() {
+    return this.queueDraft(async () => {
+      if (this.draft === null) return;
+      try {
+        await this.store.clearDraft(this.path);
+        this.draft = null;
+      } catch (e) {
+        console.warn("복구본을 지우지 못했습니다", e); // 다음 저장이 성공할 때 다시 지운다
+      }
+    });
+  }
+
+  private adoptDisk(snapshot: DocSnapshot | null) {
+    this.adopt(snapshot?.text ?? null, snapshot?.version ?? null);
+  }
+
+  /** recoveredAt이 있으면 text는 복구본이다. 디스크에 없는 내용이므로 충돌로 연다. */
+  private adopt(text: string | null, version: string | null, recoveredAt?: number) {
+    this.base = version;
+    this.pending = recoveredAt === undefined ? null : text;
+    this.initial = text;
     this.revision += 1;
-    this.setOpen(null);
+    this.setOpen(recoveredAt === undefined ? null : { kind: "conflict", diskVersion: version, recoveredAt });
   }
 
   private setOpen(problem: SyncProblem | null) {
@@ -211,10 +312,10 @@ export async function freezeTabs(tabs: string[]): Promise<string | null> {
   return dirty ?? null;
 }
 export const thawTabs = (tabs: string[]) => tabs.flatMap(docsOf).forEach((doc) => doc.thaw());
-/** 멈춘 탭이 고친 디스크 내용을 다시 읽고 다시 저장하게 한다. 그 탭의 실행 취소 기록은 사라진다. */
+/** 복구본은 버리지 않는다. 멈춘 탭이 고친 디스크 내용을 다시 읽고 다시 저장하게 한다. 그 탭의 실행 취소 기록은 사라진다. */
 export const reloadTabs = (tabs: string[]) =>
   Promise.all(tabs.flatMap(docsOf).map(async (doc) => {
-    await doc.reloadFromDisk();
+    await doc.load();
     doc.thaw();
   }));
 

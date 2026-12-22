@@ -68,7 +68,6 @@ export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard
     [text.doc, parse],
   );
 
-  const saveLayout = useCallback((source: string) => layout.doc.schedule(source), [layout.doc]);
   const name = path.split("/").pop()!.replace(/\.dbml$/, "");
   const exportSql = useCallback(
     async (dialect: SqlDialect) => api.exportFile(new TextEncoder().encode(await dbmlToSql(latestText.current, dialect)), `${name}.sql`),
@@ -84,6 +83,25 @@ export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard
   );
   // 읽을 수 없는 위치 파일(병합 충돌 표시 등)은 사용자가 고르기 전에는 새 배치로 덮어쓰지 않는다.
   const layoutRevision = layout.state.status === "open" ? layout.state.revision : -1;
+  // 복구본을 열어 둔 동안의 위치는 기억만 한다. 고르기 전에 자동 배치가 디스크에 위치 파일을 만들지 않게 (DESIGN 31.2)
+  const recovered = text.state.status === "open" && text.state.problem?.kind === "conflict" && text.state.problem.recoveredAt !== undefined;
+  const now = useRef({ recovered, layoutRevision });
+  now.current = { recovered, layoutRevision };
+  const heldLayout = useRef<{ revision: number; source: string } | null>(null);
+  const saveLayout = useCallback(
+    (source: string) => {
+      if (now.current.recovered) heldLayout.current = { revision: now.current.layoutRevision, source };
+      else layout.doc.schedule(source);
+    },
+    [layout.doc],
+  );
+  useEffect(() => {
+    const held = heldLayout.current;
+    if (recovered || text.state.status !== "open" || held === null) return;
+    heldLayout.current = null;
+    // 그 사이 위치 파일을 다시 읽었으면 옛 위치로 덮지 않는다. 복구본을 버렸고 디스크에 문서도 없으면 위치도 버린다
+    if (onDisk && held.revision === layoutRevision) layout.doc.schedule(held.source);
+  }, [recovered, text.state.status, onDisk, layoutRevision, layout.doc]);
   const layoutText = layout.state.status === "open" ? layout.state.initial : null;
   const diskLayout = useMemo(() => parseLayout(layoutText), [layoutText]);
   const [overwriteRevision, setOverwriteRevision] = useState(-1);
