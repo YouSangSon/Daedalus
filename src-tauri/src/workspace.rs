@@ -171,9 +171,9 @@ fn doc_kind(name: &str) -> Option<DocKind> {
     }
 }
 
-pub fn list_docs_at(root: &Path) -> io::Result<Listing> {
+pub fn list_docs_at(root: &Path, max_depth: usize) -> io::Result<Listing> {
     /// 돌려주는 값: (하위에 문서가 있음, 점으로 시작하지 않는 항목이 있음, 목록에 넣은 하위 폴더가 있음)
-    fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Listing) -> io::Result<(bool, bool, bool)> {
+    fn walk(root: &Path, dir: &Path, depth: usize, max_depth: usize, out: &mut Listing) -> io::Result<(bool, bool, bool)> {
         let (mut has_docs, mut has_visible, mut has_listed) = (false, false, false);
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
@@ -188,8 +188,11 @@ pub fn list_docs_at(root: &Path) -> io::Result<Listing> {
             }
             let rel = || entry.path().strip_prefix(root).expect("root 아래를 훑는다").to_string_lossy().into_owned();
             if file_type.is_dir() {
-                if depth < MAX_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
-                    let (sub_docs, sub_visible, sub_listed) = walk(root, &entry.path(), depth + 1, out)?;
+                if depth < max_depth && !SKIP_DIRS.contains(&name.as_str()) {
+                    // 읽을 수 없거나 훑는 사이 사라진 폴더 하나 때문에 목록 전체를 잃지 않는다
+                    let Ok((sub_docs, sub_visible, sub_listed)) = walk(root, &entry.path(), depth + 1, max_depth, out) else {
+                        continue;
+                    };
                     // 빈 폴더를 품은 폴더도 넣는다. 그래야 그 폴더를 골라 새 문서를 만들 수 있다.
                     if sub_docs || !sub_visible || sub_listed {
                         out.folders.push(rel());
@@ -207,7 +210,7 @@ pub fn list_docs_at(root: &Path) -> io::Result<Listing> {
         Ok((has_docs, has_visible, has_listed))
     }
     let mut listing = Listing { docs: Vec::new(), folders: Vec::new() };
-    walk(root, root, 0, &mut listing)?;
+    walk(root, root, 0, max_depth, &mut listing)?;
     listing.docs.sort_by(|a, b| a.path.cmp(&b.path));
     listing.folders.sort();
     Ok(listing)
@@ -453,8 +456,13 @@ pub async fn restore_workspace(app: AppHandle, state: State<'_, WorkspaceState>)
 }
 
 #[tauri::command]
-pub async fn list_docs(state: State<'_, WorkspaceState>) -> Result<Listing, String> {
-    list_docs_at(&current_root(&state)?).map_err(|e| e.to_string())
+pub async fn list_docs(state: State<'_, WorkspaceState>, max_depth: usize) -> Result<Listing, String> {
+    let root = current_root(&state)?;
+    // 큰 폴더는 1분이 넘게 걸릴 수 있다. 저장·읽기 명령이 쓰는 실행 스레드를 붙잡지 않는다 (DESIGN 31.1)
+    tauri::async_runtime::spawn_blocking(move || list_docs_at(&root, max_depth.min(MAX_DEPTH)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -596,7 +604,7 @@ mod tests {
         let outside = temp_root();
         fs::write(outside.join("real.dbml"), "original").unwrap();
         std::os::unix::fs::symlink(outside.join("real.dbml"), root.join("link.dbml")).unwrap();
-        assert_eq!(list_docs_at(&root).unwrap().docs, vec![]);
+        assert_eq!(list_docs_at(&root, MAX_DEPTH).unwrap().docs, vec![]);
         assert!(read_doc_at(&root, "link.dbml").is_err());
         assert!(save_doc_at(&root, "link.dbml", "x", None).is_err());
         assert!(fs::symlink_metadata(root.join("link.dbml")).unwrap().file_type().is_symlink());
@@ -638,7 +646,7 @@ mod tests {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, body).unwrap();
         }
-        let docs = list_docs_at(&root).unwrap().docs;
+        let docs = list_docs_at(&root, MAX_DEPTH).unwrap().docs;
         assert_eq!(
             docs,
             vec![
@@ -673,9 +681,37 @@ mod tests {
         fs::create_dir_all(root.join("empty")).unwrap();
         fs::create_dir_all(root.join("plans/q1")).unwrap(); // 빈 폴더만 든 폴더도 고를 수 있어야 한다
         assert_eq!(
-            list_docs_at(&root).unwrap().folders,
+            list_docs_at(&root, MAX_DEPTH).unwrap().folders,
             vec!["deep", "deep/a", "empty", "finder", "plans", "plans/q1", "sketches"]
         );
+    }
+
+    #[test]
+    fn list_stops_at_the_asked_depth() {
+        let root = temp_root();
+        write(&root, "a/b/in.dbml", "");
+        write(&root, "a/b/c/out.dbml", "");
+        let paths = |depth| list_docs_at(&root, depth).unwrap().docs.into_iter().map(|d| d.path).collect::<Vec<_>>();
+        assert_eq!(paths(2), vec!["a/b/in.dbml"]);
+        assert_eq!(paths(MAX_DEPTH).len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_skips_unreadable_folders_but_reports_an_unreadable_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root();
+        write(&root, "ok/a.dbml", "");
+        write(&root, "locked/b.dbml", "");
+        let lock = |p: &Path, mode| fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+        lock(&root.join("locked"), 0o000);
+        let partial = list_docs_at(&root, MAX_DEPTH);
+        lock(&root.join("locked"), 0o755);
+        lock(&root, 0o000);
+        let whole = list_docs_at(&root, MAX_DEPTH);
+        lock(&root, 0o755);
+        assert_eq!(partial.unwrap().docs.len(), 1);
+        assert!(whole.is_err());
     }
 
     #[test]

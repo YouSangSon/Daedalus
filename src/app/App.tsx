@@ -1,14 +1,15 @@
 // 작업 폴더, 사이드바, 탭, 종료 경로 (DESIGN 4.3·8.2·8.3).
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, type DocKind, type Listing, type Workspace } from "../api";
+import { api, type DocKind, type Workspace } from "../api";
 import { boardText } from "../board/boardFile";
 import { relinkBoards } from "../board/syncBoard";
 import { sqlToDbml, type SqlSource } from "../erd/exportErd";
 import { DocumentPane } from "./DocumentPane";
 import { Sidebar } from "./Sidebar";
 import { Tabs } from "./Tabs";
+import { addDoc, addFolder, docList, moveItem, removeItem, type Edit } from "./docList";
 import { affectedTabs } from "./fileOps";
 import { checkAllDocs, flushAll, flushTab, freezeTabs, isTabUnsaved, thawTabs, unsavedTabs } from "./useDocument";
 
@@ -24,9 +25,11 @@ const NEW_DOC: Record<DocKind, { ext: string; text: string }> = {
 
 export default function App() {
   const [workspace, setWorkspace] = useState<Workspace | null | undefined>(undefined); // undefined: 복원 중
-  const [listing, setListing] = useState<Listing>({ docs: [], folders: [] });
+  const list = useSyncExternalStore(docList.subscribe, docList.getState);
   const [tabs, setTabs] = useState<string[]>([]);
   const [active, setActive] = useState<string | null>(null);
+  const latestTabs = useRef(tabs); // 목록을 기다린 뒤에도 지금 열린 탭을 본다
+  latestTabs.current = tabs;
   const relocating = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -38,7 +41,7 @@ export default function App() {
     const timer = setTimeout(() => setNotice(null), 8000);
     return () => clearTimeout(timer);
   }, [notice]);
-  const refreshDocs = useCallback(() => api.listDocs().then(setListing, report), [report]);
+  useEffect(() => void (docList.onError = report), [report]);
 
   /** 열린 문서를 모두 저장한다. 충돌 등으로 남은 내용이 있으면 그 탭을 보여 주고 false. */
   const saveAll = useCallback(async () => {
@@ -53,12 +56,12 @@ export default function App() {
   useEffect(() => {
     api.restoreWorkspace().then((restored) => {
       setWorkspace(restored);
-      if (restored) void refreshDocs();
+      if (restored) docList.open();
     }, (e) => {
       setWorkspace(null);
       report(e);
     });
-  }, [refreshDocs, report]);
+  }, [report]);
 
   // 창 닫기 버튼과 직접 만든 Quit 메뉴 (8.3). 저장하지 못한 내용이 있으면 종료하지 않는다.
   useEffect(() => {
@@ -78,11 +81,11 @@ export default function App() {
     if (!workspace) return;
     const focusing = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (!focused) return;
-      void refreshDocs();
+      docList.refresh();
       checkAllDocs();
     });
     return () => void focusing.then((u) => u());
-  }, [workspace, refreshDocs]);
+  }, [workspace]);
 
   async function openFolder() {
     if (!(await saveAll())) return;
@@ -92,9 +95,8 @@ export default function App() {
     const picked = await api.pickWorkspace().catch((e) => (report(e), null));
     if (!picked) return;
     setWorkspace(picked);
-    setListing({ docs: [], folders: [] });
     setNotice(null);
-    await refreshDocs();
+    docList.open();
   }
 
   function openDoc(path: string) {
@@ -129,7 +131,7 @@ export default function App() {
       }
     }
     setNotice(null);
-    await refreshDocs();
+    docList.edit(addDoc(path, kind)); // 폴더를 다 훑기를 기다리지 않고 연다 (DESIGN 31.1)
     openDoc(path);
     return true;
   }
@@ -138,8 +140,12 @@ export default function App() {
    * 옮기기·삭제 순서 (DESIGN 26.1): 영향받는 탭을 저장하고 멈춘다 → Rust 명령 → 성공하면 탭을 새 경로로 바꾸거나 닫는다.
    * 멈춘 옛 문서는 언마운트될 때까지 저장하지 않아, 옛 경로에 파일이 되살아나지 않는다. 실패하면 다시 푼다.
    */
-  async function relocate(open: string[], run: () => Promise<void>, after: (open: string[]) => void) {
-    if (relocating.current) return false; // 겹친 호출이 실패하며 앞 호출이 멈춘 옛 문서를 풀지 않게 한다
+  async function relocate(open: string[], change: Edit, run: () => Promise<void>, after: (open: string[]) => void) {
+    // 겹친 호출이 실패하며 앞 호출이 멈춘 옛 문서를 풀지 않게 한다
+    if (relocating.current) {
+      setNotice("앞의 옮기기나 삭제를 마무리하고 있습니다. 잠시 뒤 다시 해 주세요.");
+      return false;
+    }
     relocating.current = true;
     try {
       const blocked = await freezeTabs(open);
@@ -153,12 +159,12 @@ export default function App() {
       } catch (e) {
         thawTabs(open);
         report(e);
-        void refreshDocs(); // 휴지통 부분 실패처럼 디스크가 이미 바뀌었을 수 있다
+        docList.refresh(); // 휴지통 부분 실패처럼 디스크가 이미 바뀌었을 수 있다
         return false;
       }
+      docList.edit(change);
       after(open);
       setNotice(null);
-      await refreshDocs();
       return true;
     } finally {
       relocating.current = false;
@@ -171,29 +177,34 @@ export default function App() {
       setNotice(`${to}가 이미 탭에 열려 있습니다. 그 탭을 닫고 다시 해 주세요.`);
       return false;
     }
-    const moved = await relocate(affectedTabs(tabs, from, false), () => api.moveDoc(from, to), () => {
+    const kind = list.listing.docs.find((d) => d.path === from)?.kind;
+    if (!kind) return false; // 그 사이 목록에서 사라졌다
+    const moved = await relocate(affectedTabs(tabs, from, false), moveItem(from, to, kind), () => api.moveDoc(from, to), () => {
       setTabs((open) => open.map((p) => (p === from ? to : p)));
       setActive((a) => (a === from ? to : a));
     });
-    // 보드의 연결 표시는 원본 ERD의 경로를 담는다. ERD를 옮기면 작업 폴더의 보드도 고친다 (DESIGN 26.3)
-    if (moved && from.endsWith(".dbml")) {
-      // 고치는 동안 다른 옮기기를 막는다. A→B를 고치는 중에 B→C로 옮기면 아직 A인 보드를 놓친다
-      relocating.current = true;
-      try {
-        const boards = (await api.listDocs()).docs.filter((d) => d.kind === "board").map((d) => d.path);
-        const skipped = await relinkBoards(boards, tabs, from, to);
-        if (skipped.length > 0) setNotice(`보드 ${skipped.length}개의 ERD 연결을 고치지 못했습니다(${skipped.join(", ")}). 그 보드에서 "다시 고르기"로 이어 주세요.`);
-      } catch (e) {
-        report(e);
-      } finally {
-        relocating.current = false;
-      }
-    }
+    if (moved && from.endsWith(".dbml")) void relinkMovedErd(from, to);
     return moved;
   }
 
+  // 보드의 연결 표시는 원본 ERD의 경로를 담는다. ERD를 옮기면 작업 폴더의 보드도 고친다 (DESIGN 26.3).
+  // 전체 목록이 필요해 큰 폴더에서는 오래 걸린다. 이름 바꾸기가 이것을 기다리지 않게 뒤에서 한다
+  async function relinkMovedErd(from: string, to: string) {
+    // 고치는 동안 다른 옮기기를 막는다. A→B를 고치는 중에 B→C로 옮기면 아직 A인 보드를 놓친다
+    relocating.current = true;
+    try {
+      const boards = (await docList.full()).docs.filter((d) => d.kind === "board").map((d) => d.path);
+      const skipped = await relinkBoards(boards, latestTabs.current, from, to);
+      if (skipped.length > 0) setNotice(`보드 ${skipped.length}개의 ERD 연결을 고치지 못했습니다(${skipped.join(", ")}). 그 보드에서 "다시 고르기"로 이어 주세요.`);
+    } catch (e) {
+      report(e);
+    } finally {
+      relocating.current = false;
+    }
+  }
+
   function trashItem(path: string, isFolder: boolean) {
-    return relocate(affectedTabs(tabs, path, isFolder), () => api.trash(path), (closed) =>
+    return relocate(affectedTabs(tabs, path, isFolder), removeItem(path), () => api.trash(path), (closed) =>
       setTabs((open) => open.filter((p) => !closed.includes(p))),
     );
   }
@@ -205,7 +216,7 @@ export default function App() {
       report(e);
       return false;
     }
-    await refreshDocs();
+    docList.edit(addFolder(path));
     return true;
   }
 
@@ -241,7 +252,8 @@ export default function App() {
       <Sidebar
         key={workspace.root} // 확인 창·선택 폴더 같은 상대 경로 상태를 새 작업 폴더로 넘기지 않는다
         workspace={workspace}
-        listing={listing}
+        listing={list.listing}
+        reading={list.loading && !list.complete}
         active={shown}
         onOpenFolder={() => void openFolder()}
         onOpen={openDoc}

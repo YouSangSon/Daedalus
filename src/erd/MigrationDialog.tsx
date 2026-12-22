@@ -1,6 +1,7 @@
 // 마이그레이션 SQL 창 (DESIGN 26.4). 기준(Git 커밋이나 다른 .dbml) → 지금 편집기 내용의 SQL을 보여 준다.
 import { useEffect, useState } from "react";
 import { api, type GitLog } from "../api";
+import { docList } from "../app/docList";
 import { describeError, SQL_DIALECTS, type SqlDialect } from "./exportErd";
 import { buildMigration } from "./migrate";
 
@@ -31,7 +32,8 @@ export function MigrationDialog(props: {
 
   useEffect(() => {
     api.gitLog(path).then(setLog, (e) => setLog({ status: "error", text: describeError(e) }));
-    api.listDocs().then(
+    const { complete, listing } = docList.getState();
+    (complete ? Promise.resolve(listing) : docList.full()).then(
       (l) => setOthers(l.docs.filter((d) => d.kind === "erd" && d.path !== path).map((d) => d.path)),
       () => setOthers([]),
     );
@@ -39,9 +41,9 @@ export function MigrationDialog(props: {
 
   // 기본 기준은 마지막 커밋이다. Git을 쓸 수 없으면 첫 번째 다른 .dbml을 고른다.
   useEffect(() => {
-    if (base || !log || !others) return;
+    if (base || !log) return;
     if (log.status === "ok" && log.commits.length > 0) setBase({ kind: "git", hash: log.commits[0].hash, label: commitLabel(log.commits[0]) });
-    else if (others.length > 0) setBase({ kind: "file", path: others[0] });
+    else if (others?.length) setBase({ kind: "file", path: others[0] });
   }, [base, log, others]);
 
   useEffect(() => {

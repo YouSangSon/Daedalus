@@ -9,6 +9,7 @@ const INDENT = 14;
 interface Props {
   workspace: Workspace;
   listing: Listing;
+  reading: boolean; // 아직 전체를 한 번도 다 읽지 못했다
   active: string | null;
   onOpenFolder(): void;
   onOpen(path: string): void;
@@ -296,7 +297,11 @@ export function Sidebar(props: Props) {
       {formError && <p className="form-error" role="alert">{formError}</p>}
       <ul className={`doc-list${dropTarget === "" ? " drop" : ""}`} data-drop="">
         {renderChildren(tree, 0)}
-        {listing.docs.length === 0 && listing.folders.length === 0 && <li className="empty">.dbml·.excalidraw·.drawio 파일이 없습니다</li>}
+        {props.reading ? (
+          <li className="empty">폴더를 읽는 중…</li>
+        ) : (
+          listing.docs.length === 0 && listing.folders.length === 0 && <li className="empty">.dbml·.excalidraw·.drawio 파일이 없습니다</li>
+        )}
       </ul>
 
       {menu && (

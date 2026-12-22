@@ -19,7 +19,8 @@ import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { api, type Listing } from "../api";
+import { docList } from "../app/docList";
 import { DocNotOpen, DocProblem } from "../app/DocStatus";
 import { useDocument, type DocController } from "../app/useDocument";
 import { linkOf } from "../bridge/boardSync";
@@ -161,9 +162,14 @@ function Board({ initial, onScene, doc, name }: BoardProps) {
   const [syncing, setSyncing] = useState(false);
 
   const showMissing = useCallback(async (source: string) => {
-    const listing = await api.listDocs().catch(() => null);
+    const erds = (listing: Listing) => listing.docs.filter((d) => d.kind === "erd").map((d) => d.path);
+    const { complete, listing } = docList.getState();
     setNote(null);
-    setMissing({ source, choices: listing?.docs.filter((d) => d.kind === "erd").map((d) => d.path) ?? [] });
+    setMissing({ source, choices: erds(listing) });
+    if (complete) return;
+    // 큰 폴더는 목록이 늦게 끝난다. 안내부터 보이고 고를 것은 다 읽은 뒤 채운다
+    const all = await docList.full().catch(() => null);
+    if (all) setMissing((now) => (now?.source === source ? { source, choices: erds(all) } : now));
   }, []);
 
   const check = useCallback(async () => {
