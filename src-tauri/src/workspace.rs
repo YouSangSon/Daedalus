@@ -63,14 +63,6 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// 저장은 rename이라 심볼릭 링크를 일반 파일로 바꿔 원본과 조용히 갈라진다. 그래서 링크 문서는 열지 않는다.
-fn reject_symlink(path: &Path, rel: &str) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(format!("심볼릭 링크 문서는 열지 않습니다: {rel}")),
-        _ => Ok(()),
-    }
-}
-
 fn version_of(meta: &fs::Metadata) -> io::Result<String> {
     let modified = meta.modified()?.duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
     Ok(format!("{}-{}", modified.as_nanos(), meta.len()))
@@ -86,7 +78,7 @@ fn disk_version(path: &Path) -> io::Result<Option<String>> {
 
 pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String> {
     let path = resolve(root, rel)?;
-    reject_symlink(&path, rel)?;
+    reject_symlink_components(root, rel)?;
     let mut file = match fs::File::open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -108,7 +100,7 @@ pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String
 
 pub fn save_doc_at(root: &Path, rel: &str, text: &str, base_version: Option<&str>) -> Result<SaveResult, String> {
     let path = resolve(root, rel)?;
-    reject_symlink(&path, rel)?;
+    reject_symlink_components(root, rel)?;
     let current = disk_version(&path).map_err(|e| e.to_string())?;
     // 기준 버전과 디스크가 같을 때만 쓴다. 둘 다 None이면 새 파일을 만든다.
     if current.as_deref() != base_version {
@@ -126,7 +118,12 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<String> {
     let tmp = dir.join(format!(".{name}.daedalus-tmp"));
     let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
     let written = (|| {
-        let mut file = fs::File::create(&tmp)?;
+        // 남아 있던 임시 파일을 지우고 새로 만든다. 그 자리의 링크를 따라 작업 폴더 밖 파일을 쓰지 않는다
+        match fs::remove_file(&tmp) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut file = fs::File::create_new(&tmp)?;
         file.write_all(text.as_bytes())?;
         if let Some(permissions) = permissions {
             file.set_permissions(permissions)?; // 기존 파일의 권한을 새 파일로 옮긴다
@@ -241,13 +238,14 @@ fn resolve_moved_doc(root: &Path, rel: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// 옮기기·지우기는 경로의 어느 구성요소도 링크가 아니어야 한다. 읽기·저장과 달리 중간 폴더 링크도 따라가지 않아, 작업 폴더 밖에 손대지 않는다.
+/// 경로의 어느 구성요소도 링크가 아니어야 한다. 그래야 작업 폴더 밖을 읽거나 쓰지 않는다.
+/// 문서 자체가 링크면 저장의 rename이 링크를 일반 파일로 바꿔 원본과 조용히 갈라지기도 한다.
 fn reject_symlink_components(root: &Path, rel: &str) -> Result<(), String> {
     let mut cur = root.to_path_buf();
     for c in Path::new(rel).components() {
         cur.push(c);
         match fs::symlink_metadata(&cur) {
-            Ok(meta) if meta.file_type().is_symlink() => return Err(format!("링크가 든 경로는 옮기거나 지우지 않습니다: {rel}")),
+            Ok(meta) if meta.file_type().is_symlink() => return Err(format!("심볼릭 링크가 든 경로는 다루지 않습니다: {rel}")),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()), // 없는 부분부터는 링크일 수 없다
             Err(e) => return Err(e.to_string()),
@@ -499,10 +497,14 @@ pub async fn save_doc(
     path: String,
     text: String,
     base_version: Option<String>,
+    root: Option<String>, // 이 작업 폴더일 때만 저장한다. 오래 걸린 일이 그 사이 연 다른 폴더를 고치지 않게
 ) -> Result<SaveResult, String> {
     let guard = open_root(&state)?;
-    let root = guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?;
-    save_doc_at(root, &path, &text, base_version.as_deref())
+    let current = guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?;
+    if root.is_some_and(|root| root != current.to_string_lossy()) {
+        return Err("작업 폴더가 바뀌어 저장하지 않았습니다".into());
+    }
+    save_doc_at(current, &path, &text, base_version.as_deref())
 }
 
 #[cfg(test)]
@@ -608,6 +610,23 @@ mod tests {
         assert!(read_doc_at(&root, "link.dbml").is_err());
         assert!(save_doc_at(&root, "link.dbml", "x", None).is_err());
         assert!(fs::symlink_metadata(root.join("link.dbml")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(outside.join("real.dbml")).unwrap(), "original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_and_save_never_leave_the_workspace_through_links() {
+        let root = temp_root();
+        let outside = temp_root();
+        write(&outside, "real.dbml", "original");
+        std::os::unix::fs::symlink(outside.join(""), root.join("dir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("real.dbml"), root.join(".a.dbml.daedalus-tmp")).unwrap();
+        assert!(read_doc_at(&root, "dir/real.dbml").is_err());
+        assert!(save_doc_at(&root, "dir/new.dbml", "x", None).is_err());
+        assert!(!outside.join("new.dbml").exists());
+        saved_version(save_doc_at(&root, "a.dbml", "x", None).unwrap());
+        assert_eq!(fs::read_to_string(root.join("a.dbml")).unwrap(), "x");
+        assert!(!fs::symlink_metadata(root.join("a.dbml")).unwrap().file_type().is_symlink());
         assert_eq!(fs::read_to_string(outside.join("real.dbml")).unwrap(), "original");
     }
 

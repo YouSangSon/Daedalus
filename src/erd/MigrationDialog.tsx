@@ -32,8 +32,7 @@ export function MigrationDialog(props: {
 
   useEffect(() => {
     api.gitLog(path).then(setLog, (e) => setLog({ status: "error", text: describeError(e) }));
-    const { complete, listing } = docList.getState();
-    (complete ? Promise.resolve(listing) : docList.full()).then(
+    docList.full().then(
       (l) => setOthers(l.docs.filter((d) => d.kind === "erd" && d.path !== path).map((d) => d.path)),
       () => setOthers([]),
     );

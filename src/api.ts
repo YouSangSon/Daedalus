@@ -47,8 +47,9 @@ export const api = {
   moveDoc: (from: string, to: string) => invoke<void>("move_doc", { from, to }),
   trash: (path: string) => invoke<void>("trash", { path }),
   readDoc: (path: string) => invoke<DocSnapshot | null>("read_doc", { path }),
-  saveDoc: (path: string, text: string, baseVersion: string | null) =>
-    invoke<SaveResult>("save_doc", { path, text, baseVersion }),
+  /** root를 주면 지금 작업 폴더가 그것일 때만 저장한다. */
+  saveDoc: (path: string, text: string, baseVersion: string | null, root?: string) =>
+    invoke<SaveResult>("save_doc", { path, text, baseVersion, root }),
   importSqlFile: () => invoke<ImportedFile | null>("import_sql_file"),
   gitLog: (path: string) => invoke<GitLog>("git_log", { path }),
   gitFile: (commit: string, path: string) => invoke<string>("git_file", { commit, path }),

@@ -64,10 +64,18 @@ export class DocList {
     this.set({ ...this.state, listing: change(this.state.listing) });
   }
 
-  /** 전체 목록. 훑는 중이면 끝나기를 기다리고, 끝까지 읽은 적이 없으면 실패한다. */
+  /** 전체 목록. 처음 훑는 중이면 끝나기를 기다린다. 끝까지 읽지 못했거나 그 사이 작업 폴더가 바뀌면 실패한다. */
   async full(): Promise<Listing> {
     const generation = this.generation;
-    await this.running;
+    const waiting = () => generation === this.generation && this.state.loading && !this.state.complete;
+    if (waiting())
+      await new Promise<void>((done) => {
+        const off = this.subscribe(() => {
+          if (waiting()) return;
+          off();
+          done();
+        });
+      });
     if (generation !== this.generation || !this.state.complete) throw new Error("문서 목록을 끝까지 읽지 못했습니다");
     return this.state.listing;
   }

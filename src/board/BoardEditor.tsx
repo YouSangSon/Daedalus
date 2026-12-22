@@ -196,7 +196,7 @@ function Board({ initial, onScene, doc, name }: BoardProps) {
       const scene = board.getSceneElements();
       const before = hashElementsVersion(scene);
       const plan = await planBoardSync(scene);
-      if (plan.status === "missing") return void (await showMissing(plan.source));
+      if (plan.status === "missing") return void showMissing(plan.source); // 목록이 늦어도 버튼을 붙잡지 않는다
       if (plan.status === "failed") return setNote({ ok: false, text: plan.message });
       // 계획하는 동안 사람이 보드를 고쳤으면 그 고침을 덮지 않는다
       if (hashElementsVersion(board.getSceneElements()) !== before) return setNote({ ok: false, text: "계산하는 동안 보드가 바뀌었습니다. 다시 눌러 주세요." });

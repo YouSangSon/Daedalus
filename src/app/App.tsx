@@ -30,6 +30,7 @@ export default function App() {
   const [active, setActive] = useState<string | null>(null);
   const latestTabs = useRef(tabs); // 목록을 기다린 뒤에도 지금 열린 탭을 본다
   latestTabs.current = tabs;
+  const relinkingFrom = useRef<string | null>(null); // 보드 연결을 고치는 중인 ERD의 옛 경로
   const relocating = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -118,6 +119,11 @@ export default function App() {
     let path = "";
     for (let n = 1; ; n++) {
       path = (n === 1 ? name : `${name} ${n}`) + NEW_DOC[kind].ext;
+      // 옮긴 ERD의 옛 이름으로 새 ERD를 만들면, 새 ERD의 보드까지 옮긴 ERD로 이어진다
+      if (path === relinkingFrom.current) {
+        setNotice(`${path}에 이어진 보드를 새 이름으로 고치고 있습니다. 잠시 뒤 다시 하거나 다른 이름을 써 주세요.`);
+        return false;
+      }
       try {
         const result = await api.saveDoc(path, text, null);
         if (result.status === "saved") break;
@@ -183,23 +189,25 @@ export default function App() {
       setTabs((open) => open.map((p) => (p === from ? to : p)));
       setActive((a) => (a === from ? to : a));
     });
-    if (moved && from.endsWith(".dbml")) void relinkMovedErd(from, to);
+    if (moved && from.endsWith(".dbml") && workspace) void relinkMovedErd(from, to, workspace.root);
     return moved;
   }
 
   // 보드의 연결 표시는 원본 ERD의 경로를 담는다. ERD를 옮기면 작업 폴더의 보드도 고친다 (DESIGN 26.3).
   // 전체 목록이 필요해 큰 폴더에서는 오래 걸린다. 이름 바꾸기가 이것을 기다리지 않게 뒤에서 한다
-  async function relinkMovedErd(from: string, to: string) {
+  async function relinkMovedErd(from: string, to: string, root: string) {
     // 고치는 동안 다른 옮기기를 막는다. A→B를 고치는 중에 B→C로 옮기면 아직 A인 보드를 놓친다
     relocating.current = true;
+    relinkingFrom.current = from;
     try {
       const boards = (await docList.full()).docs.filter((d) => d.kind === "board").map((d) => d.path);
-      const skipped = await relinkBoards(boards, latestTabs.current, from, to);
+      const skipped = await relinkBoards(boards, latestTabs.current, from, to, root);
       if (skipped.length > 0) setNotice(`보드 ${skipped.length}개의 ERD 연결을 고치지 못했습니다(${skipped.join(", ")}). 그 보드에서 "다시 고르기"로 이어 주세요.`);
-    } catch (e) {
-      report(e);
+    } catch {
+      setNotice(`${from}에 이어진 보드의 연결을 고치지 못했습니다. 그 보드에서 "다시 고르기"로 이어 주세요.`);
     } finally {
       relocating.current = false;
+      relinkingFrom.current = null;
     }
   }
 

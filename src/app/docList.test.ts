@@ -74,12 +74,13 @@ describe("문서 목록", () => {
     list.open();
     const waiting = list.full().catch((e: Error) => e.message);
     list.open();
+    expect(await waiting).toContain("끝까지 읽지 못했습니다"); // 옛 폴더의 훑기가 끝나기를 기다리지 않는다
     await walks[0].done(listing("old.dbml"));
     expect(paths()).toEqual([]);
-    expect(await waiting).toContain("끝까지 읽지 못했습니다");
     await walks[1].done(listing("new.dbml"));
     await walks[2].done(listing("new.dbml"));
     expect(paths()).toEqual(["new.dbml"]);
+    list.refresh(); // 한 번 다 읽은 뒤에는 새로 고침을 기다리지 않는다
     expect((await list.full()).docs.length).toBe(1);
   });
 

@@ -3,7 +3,7 @@
 import { convertToExcalidrawElements, newElementWith, restoreElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement, ExcalidrawTextElement } from "@excalidraw/excalidraw/element/types";
 import { api } from "../api";
-import { freezeTabs, reloadTabs, thawTabs } from "../app/useDocument";
+import { freezeTabs, isTabUnsaved, reloadTabs, thawTabs } from "../app/useDocument";
 import { desiredRects, planSync, relinkSource, unitsOf, type SyncReport } from "../bridge/boardSync";
 import { erdToBoard } from "../bridge/erdToBoard";
 import { liveErdText } from "../erd/ErdEditor";
@@ -85,9 +85,10 @@ export function repointScene(scene: readonly ExcalidrawElement[], from: string, 
 
 /**
  * ERD를 옮긴 뒤(move_doc 성공 뒤) 보드의 연결 경로를 고친다. 고치지 못한 보드의 경로를 돌려준다. 그 보드는 "다시 고르기"로 잇는다.
+ * root는 옮길 때의 작업 폴더다. 그 사이 다른 폴더를 열었으면 저장이 거부된다.
  * 열린 보드는 저장하고 멈춘 뒤 디스크를 고치고 다시 읽는다. 메모리의 장면이 나중에 저장되며 고침을 덮거나 충돌 배너를 띄우지 않게 하기 위해서다.
  */
-export async function relinkBoards(boards: string[], openTabs: string[], from: string, to: string): Promise<string[]> {
+export async function relinkBoards(boards: string[], openTabs: string[], from: string, to: string, root: string): Promise<string[]> {
   const needle = JSON.stringify(from); // 이 문자열이 없는 파일은 해석하지 않는다(이미지가 든 큰 보드). \uXXXX로 쓴 파일은 건너뛰어진다
   const skipped: string[] = [];
   for (const board of boards) {
@@ -109,13 +110,14 @@ export async function relinkBoards(boards: string[], openTabs: string[], from: s
       // Excalidraw의 복원·직렬화를 거치지 않는다. 거치면 이 앱이 못 읽는 요소가 사라질 수 있다
       const elements = data?.elements && relinkSource(data.elements, from, to);
       if (!elements) continue;
-      const saved = await api.saveDoc(board, JSON.stringify({ ...data, elements }, null, 2), snapshot.version);
+      const saved = await api.saveDoc(board, JSON.stringify({ ...data, elements }, null, 2), snapshot.version, root);
       if (saved.status === "conflict") skipped.push(board);
       else relinked = true;
     } catch {
       skipped.push(board);
     } finally {
-      if (open) await (relinked ? reloadTabs([board]) : thawTabs([board]));
+      // 멈춘 사이에 그린 것이 있으면 다시 읽지 않는다. 풀면 저장이 충돌로 멈춰 사용자가 고른다
+      if (open) await (relinked && !isTabUnsaved(board) ? reloadTabs([board]) : thawTabs([board]));
     }
   }
   return skipped;
