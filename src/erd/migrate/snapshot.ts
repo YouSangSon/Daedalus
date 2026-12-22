@@ -31,6 +31,11 @@ export interface NormalizedModel {
   endpoints: IdMap<{ relation: string; fieldNames: string[]; fieldIds: number[] }>;
 }
 
+/** 인덱스 종류는 USING 뒤에 따옴표 없이 쓴다. 파서가 "btree; …" 같은 문자열도 통과시키므로 낱말만 받는다 */
+export function assertIndexType(type: string | null | undefined) {
+  if (type && !/^\w+$/.test(type)) throw new Error(`인덱스 종류 ${JSON.stringify(type)}는 쓸 수 없습니다`);
+}
+
 export interface TableId {
   schema: string;
   name: string;
@@ -132,7 +137,10 @@ export function snapshot(m: NormalizedModel): SchemaSnap {
       ...fields.filter((f) => f.unique).map((f) => ({ unique: true, columns: [{ value: f.name, expression: false, desc: false }] })),
       ...(t.indexIds ?? [])
         .map((id) => m.indexes[id])
-        .filter((i) => !i.pk)
+        .filter((i) => {
+          assertIndexType(i.type);
+          return !i.pk;
+        })
         .map((i) => ({
           ...(i.name && { name: i.name }),
           unique: Boolean(i.unique),

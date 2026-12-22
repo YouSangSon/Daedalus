@@ -16,7 +16,7 @@ const inString = (sql: string) => sql.replace(/'/g, "''").replace(/[\r\n]/g, (c)
 /** PL/SQL 블록 안에서 쓰는 문자열 */
 const literal = (s: string) => `'${inString(s)}'`;
 /** 줄바꿈이 든 문은 통째로 문자열로 실행한다. COMMENT ON은 문자열 리터럴만 받아서 값만 CHR로 바꿀 수 없다 */
-const inBlock = (sql: string) => `BEGIN\n  EXECUTE IMMEDIATE ${literal(sql.replace(/;$/, ""))};\nEND;\n/`;
+export const inBlock = (sql: string) => `BEGIN\n  EXECUTE IMMEDIATE ${literal(sql.replace(/;$/, ""))};\nEND;\n/`;
 
 const typeSql = (c: ColumnSnap) => (c.enum ? "nvarchar2(255)" : c.type);
 const enumCheck = (column: string, values: string[]) => `CHECK (${q(column)} IN (${values.map(quoteString).join(", ")}))`;

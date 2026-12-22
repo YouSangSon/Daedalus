@@ -10,9 +10,10 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { exporter, Parser } from "@dbml/core";
+import { Parser } from "@dbml/core";
 import { buildMigration } from "../src/erd/migrate/index.ts";
 import { diffSchemas } from "../src/erd/migrate/diff.ts";
+import { dbmlToSql } from "../src/erd/exportErd.ts";
 import { snapshot } from "../src/erd/migrate/snapshot.ts";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "../src/erd/migrate/fixtures");
@@ -287,14 +288,14 @@ async function checkPair(dialect, c, pair) {
   const full = await buildMigration(before, after, dialect, header, { includeDestructive: true });
   const names = dbmlNames(before, after);
   const catalog = () => normalize(must(db.catalog(c), "카탈로그 읽기").out, names);
-  const build = (text, what) => {
+  const build = async (text, what) => {
     must(db.reset(c), "초기화");
-    must(db.run(c, exporter.export(text, dialect)), `${what} DBML 내보내기 SQL 실행`);
+    must(db.run(c, await dbmlToSql(text, dialect)), `${what} DBML 내보내기 SQL 실행`);
   };
 
-  build(after, "지금");
+  await build(after, "지금");
   const b = catalog();
-  build(before, "기준");
+  await build(before, "기준");
   const a0 = catalog();
   if (JSON.stringify(a0) === JSON.stringify(b)) throw new Error("기준과 지금의 카탈로그가 같습니다. 추출기가 이 변경을 보지 못합니다");
   must(db.run(c, asIs), "주석 그대로의 마이그레이션 실행");
@@ -304,7 +305,7 @@ async function checkPair(dialect, c, pair) {
   if (lost.length > 0) throw new Error(`주석 그대로 실행했는데 지워질 것에 걸린 줄이 바뀌었습니다\n${lost.join("\n")}`);
   if (asIs.includes("(지원하지 않음)")) return { unsupported: true };
   if (/^-- \[\d+\] \(지원하지 않음\)/m.test(full)) throw new Error("includeDestructive에만 지원하지 않는 변경이 있습니다");
-  build(before, "기준");
+  await build(before, "기준");
   must(db.run(c, full), "includeDestructive 마이그레이션 실행");
   const a = catalog();
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`카탈로그가 다릅니다\n${diffLines(a, b)}`);
