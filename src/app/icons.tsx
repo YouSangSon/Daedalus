@@ -12,6 +12,7 @@ const PATHS = {
   chevron: <path d="M6 4l4 4-4 4" />,
   down: <path d="M4.5 6.5L8 10l3.5-3.5" />,
   find: <><circle cx="7" cy="7" r="4" /><path d="M10 10l4 4" /></>,
+  check: <path d="M3 8.5l3.5 3.5L13 4.5" />,
   close: <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />,
   dots: <path d="M3.5 8h.01M8 8h.01M12.5 8h.01" strokeWidth="2.2" />,
   keys: <><rect x="1.5" y="4" width="13" height="8.5" /><path d="M4 7h.01M6.7 7h.01M9.3 7h.01M12 7h.01M5 10h6" /></>,

@@ -39,6 +39,18 @@ try {
   console.log(page.url, "\n", await evaluate("document.body.innerText"));
   writeFileSync("smoke.png", Buffer.from((await call("Page.captureScreenshot")).data, "base64"));
 }
+// 앱에서 고른 밝기가 WebView2까지 가는지. 아래에서 밝기를 흉내 내기 전에 본다
+for (const [name, dark] of [["어둡게", true], ["밝게", false]]) {
+  await evaluate(`document.querySelector(".workspace").click()`);
+  await until(`${name} 고르기`, () => evaluate(`(() => {
+    const item = [...document.querySelectorAll("[role=menuitemradio]")].find((b) => b.textContent.trim() === "${name}");
+    item?.click();
+    return !!item;
+  })()`));
+  await until(`${name} 적용`, () => evaluate(`matchMedia("(prefers-color-scheme: dark)").matches === ${dark}`));
+}
+console.log("밝기 고르기 확인");
+
 // 어두운 화면. 그 안에서 밝게 지정한 곳은 밝아야 ERD를 밝은 그림으로 내보낸다(DESIGN 37)
 await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
 const papers = await evaluate(`["dark", "light"].map((scheme) => {

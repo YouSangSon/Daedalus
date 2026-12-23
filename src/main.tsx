@@ -5,6 +5,7 @@ import App from "./app/App";
 import "./app/App.css";
 import { blockReloadMenu } from "./app/contextMenu";
 import { listenShortcuts } from "./app/shortcuts";
+import { savedTheme, setTheme } from "./app/theme";
 
 // draw.io의 _self 링크 등으로 앱이 iframe 안에서 다시 뜨면 같은 창의 종료 이벤트를 받아 바깥 앱의 저장보다 먼저 앱을 끌 수 있다.
 if (window.top !== window) {
@@ -12,6 +13,7 @@ if (window.top !== window) {
 } else {
   blockReloadMenu(window);
   listenShortcuts(window);
+  if (savedTheme() !== "system") setTheme(savedTheme());
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
       <App />

@@ -9,6 +9,7 @@ import { Icon } from "./icons";
 import { Menu, menuAt, type MenuAt } from "./Menu";
 import { isTrashKey, KEYS, onCommand } from "./shortcuts";
 import { ShortcutsDialog } from "./ShortcutsDialog";
+import { savedTheme, setTheme, THEMES, type Theme } from "./theme";
 import { KIND_LABEL, KINDS, NewItemForm, isTyping, type NewItem } from "./NewItemForm";
 
 const INDENT = 14;
@@ -421,6 +422,14 @@ export function Sidebar(props: Props) {
                 <Icon name="keys" />
                 단축키 보기
               </button>
+              <hr />
+              <p className="menu-title">화면 밝기</p>
+              {(Object.keys(THEMES) as Theme[]).map((theme) => (
+                <button key={theme} role="menuitemradio" aria-checked={theme === savedTheme()} onClick={() => (setTopMenu(null), setTheme(theme))}>
+                  <Icon name="check" />
+                  {THEMES[theme]}
+                </button>
+              ))}
             </>
           ) : (
             <>
