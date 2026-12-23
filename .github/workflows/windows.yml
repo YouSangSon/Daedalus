@@ -44,7 +44,10 @@ jobs:
           Set-Content "$ws\shop.dbml" "Table users {`n  id int [pk]`n}"
           $conf = "$env:APPDATA\com.daedalus.desktop"; New-Item -ItemType Directory -Force $conf | Out-Null
           @{ lastWorkspace = $ws } | ConvertTo-Json | Set-Content "$conf\settings.json"
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+          # 여기는 관리자 권한이라 WebView2가 같은 뜻의 환경 변수를 무시한다. 정책 레지스트리로 준다
+          $key = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key 'daedalus.exe' '--remote-debugging-port=9222'
           $app = Start-Process "$env:LOCALAPPDATA\Daedalus\daedalus.exe" -PassThru
           node scripts/windows-smoke.mjs
           if ($LASTEXITCODE -ne 0) { throw '첫 화면이 나오지 않았습니다' }
