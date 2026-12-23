@@ -32,6 +32,8 @@ export default defineConfig(() => ({
   // 파서 Worker가 코드 분할을 쓸 수 있게 ES 모듈로 만든다.
   worker: { format: "es" as const },
   build: {
+    // 이보다 낮으면 light-dark()를 변수로 바꿔 쓴다. 그러면 ERD를 내보낼 때 밝은 색으로 되돌리지 못한다(DESIGN 37).
+    cssTarget: ["safari17.5", "chrome123"],
     rolldownOptions: {
       output: {
         codeSplitting: {

@@ -39,6 +39,19 @@ try {
   console.log(page.url, "\n", await evaluate("document.body.innerText"));
   writeFileSync("smoke.png", Buffer.from((await call("Page.captureScreenshot")).data, "base64"));
 }
+// 어두운 화면. 그 안에서 밝게 지정한 곳은 밝아야 ERD를 밝은 그림으로 내보낸다(DESIGN 37)
+await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+const papers = await evaluate(`["dark", "light"].map((scheme) => {
+  const box = document.body.appendChild(document.createElement("div"));
+  box.style.cssText = "color-scheme: " + scheme + "; background: var(--paper)";
+  const color = getComputedStyle(box).backgroundColor;
+  box.remove();
+  return color;
+}).concat(getComputedStyle(document.documentElement).backgroundColor).join(" ")`);
+writeFileSync("smoke-dark.png", Buffer.from((await call("Page.captureScreenshot")).data, "base64"));
+if (papers !== "rgb(20, 42, 72) rgb(255, 255, 255) rgb(20, 42, 72)") throw new Error(`어두운 화면의 색이 다릅니다: ${papers}`);
+console.log("어두운 화면 확인");
+
 // 화면을 남긴 뒤에 한다. 단축키가 끝없이 돌면 화면이 멈춰 응답하지 않는다(DESIGN 36)
 const key = `new KeyboardEvent("keydown", { key: "Tab", code: "Tab", ctrlKey: true, cancelable: true })`;
 const plan = await Promise.race([

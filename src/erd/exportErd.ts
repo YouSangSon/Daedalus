@@ -130,9 +130,21 @@ export async function renderErdImage(viewport: HTMLElement, bounds: Rect, kind: 
     filter: (node: HTMLElement) => !isInvisible(node),
     style: { width: `${width}px`, height: `${height}px`, transform: `translate(${PADDING - bounds.x}px, ${PADDING - bounds.y}px) scale(1)` },
   };
-  const svgUrl = await toSvg(viewport, options);
+  // 화면이 어두워도 그림은 밝은 색으로 만든다. 화면이 번쩍이지 않게 창 밖의 복사본에 밝은 색을 입혀 그린다(DESIGN 37).
+  const flow = viewport.closest(".react-flow")!;
+  const stage = flow.parentElement!.cloneNode() as HTMLElement;
+  const light = stage.appendChild(flow.cloneNode() as HTMLElement);
+  const copy = light.appendChild(viewport.cloneNode(true) as HTMLElement);
+  stage.style.cssText = `position: fixed; left: -100000px; top: 0; width: ${width}px; height: ${height}px`;
+  light.style.colorScheme = "light";
+  light.style.color = "var(--ink)"; // 물려받는 글자색은 이미 어두운 화면의 색으로 정해져 있다
+  document.body.append(stage);
+  const svgUrl = await toSvg(copy, options).finally(() => stage.remove());
   // 흰 바탕은 SVG 맨 앞에 깐다. html-to-image의 backgroundColor는 위에서 옮긴(translate) 요소에 칠해져, 옮긴 만큼 가장자리가 투명하게 남았다.
-  const svg = decodeURIComponent(svgUrl.slice(svgUrl.indexOf(",") + 1)).replace(">", '><rect width="100%" height="100%" fill="#fff"/>');
+  // 색 이름(--ink 등)은 이미 색으로 풀려 있는데 요소마다 모두 복사된다. SVG의 1/3을 넘어 PNG 한계(아래)에 일찍 닿으므로 뺀다. &quot; 같은 표기의 ;은 값의 끝이 아니다.
+  const svg = decodeURIComponent(svgUrl.slice(svgUrl.indexOf(",") + 1))
+    .replace(">", '><rect width="100%" height="100%" fill="#fff"/>')
+    .replace(/ style="[^"]*"/g, (style) => style.replace(/--[\w-]+:(?:&[#\w]+;|[^;&"])*;/g, ""));
   if (kind === "svg") return new TextEncoder().encode(svg);
   return pngFromSvg(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, width, height);
 }

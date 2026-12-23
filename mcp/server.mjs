@@ -289,7 +289,7 @@ export async function handle(root, message) {
       return reply({
         protocolVersion: PROTOCOLS.includes(params?.protocolVersion) ? params.protocolVersion : PROTOCOLS[0],
         capabilities: { tools: {} },
-        serverInfo: { name: "daedalus", version: "0.1.0" },
+        serverInfo: { name: "daedalus", version: "0.1.1" },
         instructions: INSTRUCTIONS,
       });
     case "ping":

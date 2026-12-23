@@ -322,7 +322,6 @@ function Diagram({ model, ready, stale, initialLayout, onLayoutChange, name, sou
         edgeTypes={edgeTypes}
         onMoveEnd={onMoveEnd}
         defaultViewport={layout.viewport}
-        forceColorMode="light"
         connectionMode={ConnectionMode.Loose}
         nodesConnectable={false}
         deleteKeyCode={null}

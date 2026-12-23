@@ -24,6 +24,7 @@ import { docList } from "../app/docList";
 import { DocNotOpen, DocProblem } from "../app/DocStatus";
 import { Icon } from "../app/icons";
 import { Menu, menuAt, type MenuAt } from "../app/Menu";
+import { useDark } from "../app/useDark";
 import { useDocument, type DocController } from "../app/useDocument";
 import { linkOf } from "../bridge/boardSync";
 import { parseBoard } from "./boardFile";
@@ -110,6 +111,7 @@ const libraryAdapter: LibraryPersistenceAdapter = {
 type BoardProps = { initial: Scene; onScene: (scene: Scene) => void; doc: DocController; name: string };
 
 function Board({ initial, onScene, doc, name }: BoardProps) {
+  const dark = useDark();
   const [board, setBoard] = useState<ExcalidrawImperativeAPI | null>(null);
   const savedKey = useRef(sceneKey(initial.elements ?? [], initial.appState ?? {}, initial.files ?? {}));
   useHandleLibrary({ excalidrawAPI: board, adapter: libraryAdapter });
@@ -291,6 +293,7 @@ function Board({ initial, onScene, doc, name }: BoardProps) {
           }}
           name={name}
           langCode="ko-KR"
+          theme={dark ? "dark" : "light"}
           UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false } }}
         >
           {/* 기본 메뉴의 소셜 링크·협업 항목은 오프라인 앱에서 쓸 수 없어 뺀다. */}

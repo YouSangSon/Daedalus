@@ -1,9 +1,12 @@
 // CodeMirror 6 DBML 편집기. 문법 색상과 오류 줄 표시 (DESIGN 2·7).
 import { useEffect, useRef } from "react";
 import { basicSetup, EditorView } from "codemirror";
-import { EditorState, type Text } from "@codemirror/state";
+import { Compartment, EditorState, type Text } from "@codemirror/state";
 import { placeholder } from "@codemirror/view";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import { useDark } from "../app/useDark";
 import { dbmlLanguage } from "./dbmlLanguage";
 import type { DbmlDiagnostic } from "./parse";
 
@@ -17,6 +20,15 @@ Table orders {
   id int [pk]
   user_id int [ref: > users.id]
 }`;
+
+const colors = HighlightStyle.define([
+  { tag: tags.keyword, color: "var(--code-keyword)" },
+  { tag: tags.atom, color: "var(--code-atom)" },
+  { tag: tags.number, color: "var(--code-number)" },
+  { tag: tags.string, color: "var(--code-string)" },
+  { tag: tags.comment, color: "var(--code-comment)" },
+]);
+const theme = new Compartment(); // 커서, 찾기 창, 풍선 도움말은 CodeMirror의 밝은 색과 어두운 색을 쓴다
 
 interface Props {
   initial: string; // 마운트할 때만 읽는다. 디스크에서 다시 읽으면 부모가 key를 바꿔 새로 마운트한다
@@ -40,6 +52,8 @@ export function DbmlEditor({ initial, diagnostics, onChange }: Props) {
         extensions: [
           basicSetup,
           dbmlLanguage,
+          syntaxHighlighting(colors),
+          theme.of([]),
           lintGutter(),
           placeholder(EXAMPLE),
           EditorView.updateListener.of((update) => {
@@ -51,6 +65,11 @@ export function DbmlEditor({ initial, diagnostics, onChange }: Props) {
     view.current = editor;
     return () => editor.destroy();
   }, [initial]);
+
+  const dark = useDark();
+  useEffect(() => {
+    view.current?.dispatch({ effects: theme.reconfigure(EditorView.darkTheme.of(dark)) });
+  }, [dark, initial]);
 
   useEffect(() => {
     const editor = view.current;

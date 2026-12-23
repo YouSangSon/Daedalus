@@ -10,7 +10,7 @@ import { drawioProblem, exportBytes } from "./drawioFile";
 // 오프라인 1인용이라 클라우드 저장소·서비스 워커·플러그인·수식(math4는 받지 않는다)을 끄고, 저장·종료 버튼은 자동 저장이 대신한다.
 // suppressNewWindows: 링크를 window.open(_top 등)으로 열지 않는다. 열면 앱 전체가 다시 로드되어 탭과 저장 대기 내용이 사라진다.
 const EDITOR_URL =
-  "/drawio/index.html?embed=1&proto=json&spin=1&stealth=1&lockdown=1&pwa=0&plugins=0&math=0&noSaveBtn=1&noExitBtn=1&saveAndExit=0&suppressNewWindows=1&lang=ko";
+  "/drawio/index.html?embed=1&proto=json&spin=1&stealth=1&lockdown=1&pwa=0&plugins=0&math=0&noSaveBtn=1&noExitBtn=1&saveAndExit=0&suppressNewWindows=1&lang=ko&dark=auto";
 
 const UNREADABLE = "draw.io가 이 파일을 읽지 못했습니다. 원본을 지키려고 바뀐 내용을 저장하지 않습니다. 파일을 고치고 앱으로 돌아오면 다시 읽습니다.";
 
@@ -30,7 +30,7 @@ interface DrawioUi {
   };
 }
 interface DrawioGlobals {
-  EditorUi?: { prototype: { handleError?: Method; createLoadMessage?: Method } };
+  EditorUi?: { prototype: { handleError?: Method; createLoadMessage?: Method; lastExportTheme?: string } };
 }
 
 interface EditorMessage {
@@ -103,6 +103,7 @@ function Diagram({ xml, doc, title, active }: { xml: string; doc: DocController;
             return;
           }
           requested = true;
+          ui.lastExportTheme = "light"; // 어두운 화면에서도 내보낼 그림은 밝은 색을 먼저 고른다. 대화상자에서 바꿀 수 있다
           blockReloadMenu(editor as Window);
           listenShortcuts(editor as Window);
           ui.handleError = function (...args) {

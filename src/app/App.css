@@ -1,14 +1,19 @@
-/* 색은 여기 이름으로만 쓴다. 어두운 화면은 이 값만 바꿔 만든다 (DESIGN 33). */
+/* 색은 여기 이름으로만 쓴다. 앞이 밝은 화면, 뒤가 어두운 화면이다. 컴퓨터 설정을 따른다 (DESIGN 37). */
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   font-size: 14px;
-  color-scheme: light;
-  --ink: #16243a; --soft: #5b6b80; --line: #d3dbe5; --edge: #7a8ca3;
-  --film: #eef2f6; --ground: #f6f8fb; --paper: #ffffff; --hover: #dde5ee;
-  --tint: #dde7fb; --tint-ink: #173d96; --blue: #1f4fbf; --act: #1f4fbf; --act-hover: #193f9b; --on-act: #ffffff;
-  --board: #8a4b9e; --drawio: #a65a10; --wall: #16243a; --door: #a9b7c7; --dot: #c3ccd6;
-  --bad: #a81f35; --bad-film: #fdecee; --bad-line: #e58a98; --caution: #7d5200; --caution-film: #fff5d6; --caution-line: #d4a72c;
-  --good: #1a7f37; --note: #fff8c5; --note-ink: #1f2328; --shade: rgba(22, 36, 58, 0.3); --shadow: rgba(22, 36, 58, 0.2);
+  color-scheme: light dark;
+  --ink: light-dark(#16243a, #e3ecf8); --soft: light-dark(#5b6b80, #adbed4); --line: light-dark(#d3dbe5, #2f4767); --edge: light-dark(#7a8ca3, #7d9abc);
+  --film: light-dark(#eef2f6, #0c1a2e); --ground: light-dark(#f6f8fb, #0f2038); --paper: light-dark(#ffffff, #142a48); --hover: light-dark(#dde5ee, #24446f);
+  --tint: light-dark(#dde7fb, #22477a); --tint-ink: light-dark(#173d96, #dbe8ff); --blue: light-dark(#1f4fbf, #93b9ff);
+  --act: light-dark(#1f4fbf, #2f66d6); --act-hover: light-dark(#193f9b, #2858bd); --on-act: #ffffff;
+  --board: light-dark(#8a4b9e, #d9a5ea); --drawio: light-dark(#a65a10, #f0b06a); --wall: light-dark(#16243a, #c4d6ee); --door: light-dark(#a9b7c7, #54708f); --dot: light-dark(#c3ccd6, #2b4a72);
+  --bad: light-dark(#a81f35, #ff9aa8); --bad-film: light-dark(#fdecee, #45202f); --bad-line: light-dark(#e58a98, #a34d60);
+  --caution: light-dark(#7d5200, #f2c661); --caution-film: light-dark(#fff5d6, #40351a); --caution-line: light-dark(#d4a72c, #8d7128);
+  --good: light-dark(#1a7f37, #7fd69a); --note: light-dark(#fff8c5, #4b4522); --note-ink: light-dark(#1f2328, #f6efc8);
+  --shade: light-dark(rgba(22, 36, 58, 0.3), rgba(3, 8, 16, 0.6)); --shadow: light-dark(rgba(22, 36, 58, 0.2), rgba(3, 8, 16, 0.5));
+  --code-keyword: light-dark(#770088, #e2a3f0); --code-atom: light-dark(#221199, #a9b8ff); --code-number: light-dark(#116644, #86d9ae);
+  --code-string: light-dark(#aa1111, #ffab9d); --code-comment: light-dark(#994400, #d6ae7c); --code-select: light-dark(#d7d4f0, #224676); --code-line: light-dark(#cceeff44, #93b9ff1c);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; /* Consolas가 없으면 한국어 Windows는 거친 굴림체로 그린다 */
   color: var(--ink);
   background: var(--paper);
@@ -189,6 +194,12 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .dbml-editor .cm-editor { height: 100%; font-size: 13px; }
 .dbml-editor .cm-editor .cm-scroller { font-family: var(--mono); }
 .dbml-editor .cm-editor.cm-focused { outline: none; }
+.dbml-editor .cm-editor .cm-gutters { background: var(--film); color: var(--soft); border-right-color: var(--line); }
+.dbml-editor .cm-editor .cm-activeLineGutter { background: var(--hover); color: var(--ink); }
+.dbml-editor .cm-editor .cm-activeLine { background: var(--code-line); }
+.dbml-editor .cm-editor .cm-panels { background: var(--film); color: var(--ink); border-color: var(--line); }
+.dbml-editor .cm-editor .cm-panels :is(.cm-button, .cm-textfield) { background: var(--paper); border: 1px solid var(--edge); color: var(--ink); }
+.dbml-editor .cm-selectionBackground { background: var(--code-select) !important; } /* CodeMirror의 어두운 선택 색은 바탕과 거의 같다 */
 .erd-diagnostics { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--bad-film); color: var(--bad); border-top: 1px solid var(--bad-line); font-size: 12px; }
 .erd-diagnostics span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .erd-diagnostics button { flex: none; padding: 2px 8px; }
@@ -209,7 +220,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .board-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 .board-sync .error { color: var(--bad); }
 .board-sync-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--bad); vertical-align: middle; }
-.erd-diagram .react-flow { flex: 1; --xy-edge-stroke: var(--edge); }
+.erd-diagram .react-flow { flex: 1; --xy-background-color: var(--paper); --xy-edge-stroke: var(--edge); }
 .erd-diagram .react-flow__edge.near .react-flow__edge-path { stroke: var(--blue); stroke-width: 2.5; }
 .erd-empty { color: var(--soft); font-size: 13px; }
 .erd-diagram .react-flow__controls-button { padding: 4px; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--paper); } /* 전역 button 스타일을 되돌린다 */
