@@ -616,7 +616,7 @@ const savedKey = useRef(sceneKey(initial.elements, initial.appState, initial.fil
   - `load`에 `exportProtocol: 1`을 주면 draw.io가 파일을 직접 내려받지 않고 `export` 메시지로 내용을 넘깁니다. PNG 같은 이미지는 base64 data URI로, SVG·XML·HTML은 글자 그대로 옵니다(draw.io `saveData`). `exportBytes`가 바이트로 바꿔 `export_file`로 저장합니다. 변환이 실패해도 "내보내지 못했습니다"를 보입니다.
   - embed 모드의 draw.io는 파일 이름을 몰라 `.drawio.png`처럼 확장자만 보냅니다. 그래서 문서 이름을 앞에 붙입니다. 기본값은 그림 사본이 든 PNG·SVG라 draw.io에서 다시 열 수 있습니다.
 - **숨긴 것**: 인쇄·PDF(새 창이 있어야 하는데 앱이 막는다), PlantUML(받지 않는 파일이 있어야 한다), 구석의 GitHub 단추. 2026-12-23에 메뉴 항목을 하나씩 실행해 오류로 끝나는 것을 찾았습니다. 이름은 `HIDDEN_ACTIONS`에 있습니다.
-- **도움말**: 공개 배포판이 꺼 둔 단축키 창과 정보 창을 켭니다. 끄면 단축키는 막힌 링크로 가고, 버전은 눌러도 반응이 없습니다. 버전 앞에는 `draw.io`를 붙여 이 앱의 버전과 구분합니다.
+- **도움말**: 공개 배포판이 꺼 둔 단축키 창을 켭니다. 끄면 막힌 링크로 갑니다. 버전 항목은 draw.io의 버전이라 이 앱의 버전으로 보여서 숨깁니다.
 - **사람 모양(Actor)**: 선만 눌려서 다리 사이를 두 번 누르면 글자 대신 도형 고르기 창이 떴습니다. `shapePointerEvents`로 네모 칸 전체를 누를 수 있게 합니다. 틀과 스윔레인은 안쪽 도형을 골라야 해서 그대로 둡니다.
 
 ## 11. 오프라인과 보안

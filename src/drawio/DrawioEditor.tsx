@@ -19,7 +19,7 @@ let settles = 0; // 탭마다 뜬 draw.io의 표식이 섞이지 않게 함께 �
 
 /** draw.io 내부 가운데 이 앱이 쓰는 것 */
 interface DrawioUi {
-  actions?: { get(name: string): { label: string; visible: boolean } | undefined };
+  actions?: { get(name: string): { visible: boolean } | undefined };
   editor: {
     graph: {
       cellEditor: { editByTyping: boolean; getEditingCell(): unknown };
@@ -37,16 +37,14 @@ interface DrawioGlobals {
       createLoadMessage?: Method;
       lastExportTheme?: string;
       isShortcutsSheetEnabled?: () => boolean;
-      isAboutDialogEnabled?: () => boolean;
-      getAboutLinks?: () => unknown[];
     };
   };
   mxCellRenderer?: { defaultShapes: Record<string, { prototype: { shapePointerEvents: boolean } } | undefined> };
 }
 
 // 이 앱에서 오류로 끝나는 항목. 인쇄와 PDF는 새 창을 띄워야 하고, PlantUML은 받지 않는 파일(js/plantuml)이 있어야 한다.
-// 저장 후 나가기·수정본·다른 이름으로 저장은 할 일이 없는데 단축키 창에만 나온다
-const HIDDEN_ACTIONS = ["print", "exportPdf", "plantUml", "saveAndExit", "createRevision", "saveAs"];
+// about은 draw.io의 버전이라 이 앱의 버전으로 보인다. 저장 후 나가기·수정본·다른 이름으로 저장은 할 일이 없는데 단축키 창에만 나온다
+const HIDDEN_ACTIONS = ["print", "exportPdf", "plantUml", "about", "saveAndExit", "createRevision", "saveAs"];
 
 interface EditorMessage {
   event?: string;
@@ -119,10 +117,8 @@ function Diagram({ xml, doc, title, active }: { xml: string; doc: DocController;
           }
           requested = true;
           ui.lastExportTheme = "light"; // 어두운 화면에서도 내보낼 그림은 밝은 색을 먼저 고른다. 대화상자에서 바꿀 수 있다
-          // 도움말의 단축키와 정보 창. 공개 배포판은 꺼 두는데, 끄면 단축키는 새 창(이 앱은 막는다)으로 가고 버전은 눌러도 반응이 없다
+          // 도움말의 단축키 창. 공개 배포판은 꺼 두는데, 그러면 이 앱이 막는 새 창으로 간다
           ui.isShortcutsSheetEnabled = () => true;
-          ui.isAboutDialogEnabled = () => true;
-          ui.getAboutLinks = () => []; // 웹사이트 단추는 앱 안에서 열 수 없다
           // 선만 눌리는 사람 모양은 다리 사이나 머리 옆을 두 번 누르면 글자 대신 도형 고르기 창이 뜬다. 네모 칸 전체를 누를 수 있게 한다
           const shapes = (editor as unknown as DrawioGlobals).mxCellRenderer?.defaultShapes;
           for (const name of ["umlActor", "mermaidUsecaseActor"]) {
@@ -138,13 +134,11 @@ function Diagram({ xml, doc, title, active }: { xml: string; doc: DocController;
           // 앱으로 보낼 메시지(load, autosave)를 만들 때마다 불린다. 거기서 편집기를 받아 둔다
           ui.createLoadMessage = function (...args) {
             opened = this as DrawioUi;
-            const about = opened.actions?.get("about");
             (editor as Window).document.querySelector('a[href="https://github.com/jgraph/drawio"]')?.remove(); // 구석의 GitHub 단추. 웹사이트는 앱 안에서 열 수 없다
             for (const name of HIDDEN_ACTIONS) {
               const action = opened.actions?.get(name);
               if (action) action.visible = false;
             }
-            if (about && !about.label.startsWith("draw.io")) about.label = `draw.io ${about.label}`; // "v32.8.3"만 있으면 이 앱의 버전으로 보인다
             return createMessage.apply(this, args);
           };
           editor.postMessage(JSON.stringify({ action: "load", xml, title, autosave: 1, exportProtocol: 1 }), location.origin);
