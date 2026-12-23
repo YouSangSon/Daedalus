@@ -11,16 +11,22 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 curl -fsSL -o "$TMP/draw.war" "https://github.com/jgraph/drawio/releases/download/v$VERSION/draw.war"
 if command -v sha256sum >/dev/null; then SUM=sha256sum; else SUM="shasum -a 256"; fi # Git Bash에는 앞의 것만 있을 수 있다
+# zip을 푸는 tar. Git Bash에는 unzip이 없고 거기 tar는 zip을 못 풀어, Windows에서는 시스템의 것을 쓴다
+TAR=${SYSTEMROOT:+$(cygpath "$SYSTEMROOT")/System32/}tar
 echo "$SHA256  $TMP/draw.war" | $SUM -c - >/dev/null
 
 rm -rf "$DEST"
 # 오프라인 embed 모드에서 쓰지 않는 것은 뺀다: 서버 설정, 템플릿, 수식, 플러그인, 개발용 소스, 뷰어,
 # Mermaid·PlantUML, 클라우드 저장소, 협업, 다른 언어, 다른 페이지, 서비스 워커.
-unzip -q "$TMP/draw.war" -d "$DEST" -x 'WEB-INF/*' 'META-INF/*' 'templates/*' 'math4/*' 'plugins/*' 'connect/*' \
-  'js/diagramly/*' 'js/grapheditor/*' 'mxgraph/src/*' 'js/integrate.min.js' 'js/viewer.min.js' 'js/viewer-static.min.js' \
-  'js/plantuml/*' 'js/mermaid/*' 'js/onedrive/*' 'js/simplepeer/*' 'js/embed.dev.js' '*.map' 'service-worker.js' \
-  'workbox-*' '*.html' 'monday-app-association.json' 'resources/dia_*'
-unzip -q "$TMP/draw.war" index.html resources/dia_ko.txt -d "$DEST"
+mkdir -p "$DEST"
+"$TAR" -xf "$TMP/draw.war" -C "$DEST" \
+  --exclude '^WEB-INF/*' --exclude '^META-INF/*' --exclude '^templates/*' --exclude '^math4/*' --exclude '^plugins/*' \
+  --exclude '^connect/*' --exclude '^js/diagramly/*' --exclude '^js/grapheditor/*' --exclude '^mxgraph/src/*' \
+  --exclude '^js/integrate.min.js' --exclude '^js/viewer.min.js' --exclude '^js/viewer-static.min.js' \
+  --exclude '^js/plantuml/*' --exclude '^js/mermaid/*' --exclude '^js/onedrive/*' --exclude '^js/simplepeer/*' \
+  --exclude '^js/embed.dev.js' --exclude '*.map' --exclude '^service-worker.js' --exclude '^workbox-*' \
+  --exclude '*.html' --exclude '^monday-app-association.json' --exclude '^resources/dia_*'
+"$TAR" -xf "$TMP/draw.war" -C "$DEST" index.html resources/dia_ko.txt
 
 # Tauri는 HTML 안의 <style>에 nonce를 달고 그 nonce를 CSP에 넣는다. 그러면 'unsafe-inline'이 꺼져
 # draw.io가 만드는 style 속성이 막히므로, 하나뿐인 인라인 <style>을 파일로 뺀다.

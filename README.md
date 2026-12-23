@@ -31,7 +31,7 @@ GitHub의 Actions 탭에서 `windows`를 실행하면 테스트를 돌리고 설
 
 아직 Windows에서 빌드하거나 실행해 보지 않았습니다. 남은 확인은 [DESIGN.md 32.1](DESIGN.md#321-windows-지원)에 있습니다.
 
-Node 22.18 이상, pnpm, Rust(MSVC), Visual Studio Build Tools의 "C++를 사용한 데스크톱 개발", Git for Windows가 필요합니다. `sh`와 `unzip`을 쓰므로 Git Bash에서 실행합니다.
+Node 22.18 이상, pnpm, Rust(MSVC), Visual Studio Build Tools의 "C++를 사용한 데스크톱 개발", Git for Windows가 필요합니다. `sh`를 쓰므로 Git Bash에서 실행합니다.
 
 ```bash
 pnpm install
