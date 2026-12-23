@@ -2,7 +2,7 @@
 // 내보내기(SQL·PNG·SVG) 도구막대와 보기(DiagramView) 선택도 여기 있다. 이미지는 지금 그려진 노드로 만든다 (DESIGN 9).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Background, ConnectionMode, Controls, ReactFlow, ReactFlowProvider,
+  Background, ConnectionMode, Controls, Panel, ReactFlow, ReactFlowProvider,
   useNodesInitialized, useNodesState, useReactFlow, type NodeChangeset, type Viewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -26,10 +26,11 @@ import { TableNode } from "./TableNode";
 const nodeTypes = { table: TableNode, stickyNote: NoteNode, tableGroup: GroupNode };
 const edgeTypes = { ref: RefEdge };
 // React Flow 13은 숫자 padding을 픽셀로 읽는다(0.15는 0px). 단위를 붙여 쓴다.
-const FIT = { padding: "40px" as const };
+const FIT = { padding: "40px" as const, maxZoom: 1.25 }; // 테이블이 한두 개일 때 지나치게 커지지 않게
 
 interface Props {
   model: ErdModel; // 마지막으로 파싱에 성공한 모델
+  ready: boolean; // 텍스트를 한 번은 파싱했다
   stale: boolean; // 텍스트에 오류가 있어 model이 텍스트보다 오래됐다
   initialLayout: LayoutFile; // 마운트할 때만 읽는다. 위치 파일을 다시 읽으면 부모가 key를 바꾼다
   onLayoutChange: (text: string) => void;
@@ -50,7 +51,7 @@ export function ErdDiagram(props: Props) {
   );
 }
 
-function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, exportSql, onMigrate, copyToBoard, view: viewName, onViewChange }: Props) {
+function Diagram({ model, ready, stale, initialLayout, onLayoutChange, name, source, exportSql, onMigrate, copyToBoard, view: viewName, onViewChange }: Props) {
   const flowApi = useReactFlow<ErdFlowNode, RefFlowEdge>();
   const view = model.views.find((v) => v.name === viewName) ?? null; // DBML에서 사라진 보기는 "전체"로 돌아간다
   const [layout, setLayout] = useState(initialLayout);
@@ -132,6 +133,13 @@ function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, ex
   const tableNodes = useMemo(() => nodes.filter((n): n is TableFlowNode => n.type === "table"), [nodes]);
   const groups = useMemo(() => groupNodes(model.groups, tableNodes), [model.groups, tableNodes]);
   const allNodes = useMemo<ErdFlowNode[]>(() => [...groups, ...nodes], [groups, nodes]);
+
+  // 마우스를 올린 표의 관계선을 진하게 그린다. 선택으로 하면 내보낸 그림에도 남는다
+  const [hovered, setHovered] = useState<string | null>(null);
+  const shownEdges = useMemo(
+    () => (hovered === null ? edges : edges.map((e) => (e.source === hovered || e.target === hovered ? { ...e, className: "near" } : e))),
+    [edges, hovered],
+  );
 
   // 저장된 화면 위치가 없으면, 노드를 처음 다 그렸을 때 전체가 보이게 맞춘다.
   const initialized = useNodesInitialized();
@@ -235,8 +243,8 @@ function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, ex
           </select>
         )}
         {stale ? (
-          <span className="erd-stale" title="오류가 있어 마지막으로 성공한 그림을 보여 줍니다">
-            오류가 있어 마지막으로 성공한 그림을 보여 줍니다
+          <span className="erd-stale" title={model.tables.length > 0 ? "오류가 있어 마지막으로 성공한 그림을 보여 줍니다" : undefined}>
+            {model.tables.length > 0 ? "오류 전 그림" : "DBML 오류"}
           </span>
         ) : (
           <span className="erd-stats">
@@ -306,7 +314,9 @@ function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, ex
       <NoteResizeEnd value={saveNoteBox}>
       <ReactFlow
         nodes={allNodes}
-        edges={edges}
+        edges={shownEdges}
+        onNodeMouseEnter={(_, node) => setHovered(node.id)}
+        onNodeMouseLeave={() => setHovered(null)}
         onNodesChange={onChange}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
@@ -321,6 +331,11 @@ function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, ex
       >
         <Background color="var(--dot)" />
         <Controls showInteractive={false} />
+        {ready && model.tables.length === 0 && model.notes.length === 0 && (
+          <Panel position="top-center" className="erd-empty">
+            {stale ? "DBML 오류를 고치면 여기에 그림이 나타납니다." : "왼쪽에 테이블을 쓰면 여기에 그림이 나타납니다."}
+          </Panel>
+        )}
       </ReactFlow>
       </NoteResizeEnd>
     </div>

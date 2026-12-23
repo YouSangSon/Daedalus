@@ -23,13 +23,18 @@ Mac은 ⌘, Windows는 Ctrl을 씁니다. 앱에서는 왼쪽 위 폴더 이름�
 | 지금 저장 / 탭 닫기 | ⌘S / ⌘W | Ctrl+S / Ctrl+W |
 | 다음 탭 / 이전 탭 | ⌃Tab / ⌃⇧Tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | 평면도 / 순서대로 / 마지막 탭 | ⌘1 / ⌘2~⌘8 / ⌘9 | Ctrl+1 / Ctrl+2~8 / Ctrl+9 |
+| 왼쪽 목록 접기와 펼치기 | ⌘\ | Ctrl+\ |
 | 목록에서 이름 바꾸기 / 휴지통 | F2 / ⌘⌫ | F2 / Delete |
+
+## Windows에 설치하기
+
+[Releases](https://github.com/YouSangSon/Daedalus/releases/latest)에서 `Daedalus_…_x64-setup.exe`를 받아 실행합니다. 서명하지 않은 파일이라 Windows가 "PC 보호" 창을 띄우면 "추가 정보"를 누르고 "실행"을 누릅니다. 새 버전이 나오면 앱 위쪽에 알림이 뜹니다.
 
 ## Windows에서 빌드하기
 
 GitHub의 Actions 탭에서 `windows`를 실행하면 테스트를 돌리고 설치 파일을 만듭니다. 만든 파일은 실행 결과의 `installer`에 있습니다. 아래는 Windows PC에서 직접 만드는 방법입니다.
 
-아직 Windows에서 빌드하거나 실행해 보지 않았습니다. 남은 확인은 [DESIGN.md 32.1](DESIGN.md#321-windows-지원)에 있습니다.
+GitHub의 Windows Server에서 테스트, 빌드, 설치, 첫 화면까지 확인했습니다. 사람이 쓰는 Windows PC에서 남은 확인은 [DESIGN.md 32.1](DESIGN.md#321-windows-지원)에 있습니다.
 
 Node 22.18 이상, pnpm, Rust(MSVC), Visual Studio Build Tools의 "C++를 사용한 데스크톱 개발", Git for Windows가 필요합니다. `sh`를 쓰므로 Git Bash에서 실행합니다.
 

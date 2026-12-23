@@ -1,5 +1,5 @@
 // 앱 단축키. Mac은 ⌘, Windows는 Ctrl을 쓴다. 편집기(CodeMirror, Excalidraw, draw.io)가 쓰는 키와 겹치지 않게 골랐다 (DESIGN 34).
-export type Command = "new" | "find" | "save" | "close" | "next" | "previous" | `tab${number}`;
+export type Command = "new" | "find" | "save" | "close" | "next" | "previous" | "sidebar" | `tab${number}`;
 
 export const IS_MAC = navigator.platform.startsWith("Mac");
 
@@ -14,6 +14,7 @@ export function commandOf(e: Key, mac = IS_MAC): Command | null {
   // 프랑스 자판은 숫자 줄이 글자라 자리로 본다. 숫자패드는 NumLock을 끄면 화살표가 되므로 글자로 본다
   const digit = /^Digit([1-9])$/.exec(e.code)?.[1] ?? /^[1-9]$/.exec(e.key)?.[0];
   if (digit) return `tab${Number(digit)}`;
+  if (e.code === "Backslash") return "sidebar"; // 한국어 자판은 글자가 ₩로 와서 자리로 본다. ⌘B는 draw.io의 굵게라 쓰지 않는다
   // 한글 입력 상태에서는 key가 "ㅔ"나 "Process"로 온다. 그때만 자판의 자리(code)로 본다
   const letter = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.replace(/^Key/, "").toLowerCase();
   return LETTERS[letter] ?? null;
@@ -34,6 +35,7 @@ export const keysFor = (mac: boolean) => ({
   plan: mac ? "⌘1" : "Ctrl+1",
   tabs: mac ? "⌘2 ~ ⌘8" : "Ctrl+2 ~ Ctrl+8",
   last: mac ? "⌘9" : "Ctrl+9",
+  sidebar: mac ? "⌘\\" : "Ctrl+\\",
   rename: "F2",
   trash: mac ? "⌘⌫" : "Delete",
   quit: mac ? "⌘Q" : "Ctrl+Q",
@@ -69,7 +71,7 @@ export function listenShortcuts(target: Window) {
       e.stopImmediatePropagation();
       if (document.querySelector(".modal-backdrop, .menu-backdrop")) return; // 뒤의 화면을 바꾸지 않는다
       if (e.repeat && command !== "next" && command !== "previous") return; // 누르고 있어도 탭을 줄줄이 닫지 않는다
-      listeners.forEach((run) => run(command));
+      [...listeners].forEach((run) => run(command)); // 부르는 동안 App이 다시 등록한다. Set을 그대로 돌면 새로 든 것까지 불러 끝나지 않는다
     },
     true,
   );

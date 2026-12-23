@@ -18,6 +18,7 @@ const PATHS = {
   tidy: <><rect x="2" y="2" width="5" height="5" /><rect x="9" y="2" width="5" height="5" /><rect x="2" y="9" width="5" height="5" /><rect x="9" y="9" width="5" height="5" /></>,
   undo: <path d="M6 3L2.5 6.5 6 10M3 6.5h6.5a3.5 3.5 0 0 1 0 7H7" />,
   migrate: <path d="M2 5h10M9 2l3 3-3 3M14 11H4M7 8l-3 3 3 3" />,
+  sidebar: <path d="M2 3h12v10H2zM6 3v10" />,
   image: <><rect x="2" y="3" width="12" height="10" /><path d="M2 11l4-4 3 3 2-2 3 3" /></>,
   export: <path d="M8 10V2M5 5l3-3 3 3M2.5 9v5h11V9" />,
 } satisfies Record<string, ReactNode>;

@@ -7,7 +7,7 @@ import { api } from "../api";
 import { DocNotOpen, DocProblem } from "../app/DocStatus";
 import { useDocument } from "../app/useDocument";
 import { boardText } from "../board/boardFile";
-import { DbmlEditor } from "./DbmlEditor";
+import { DbmlEditor, goTo } from "./DbmlEditor";
 import { ErdDiagram } from "./ErdDiagram";
 import { dbmlToSql, type SqlDialect } from "./exportErd";
 import { EMPTY_LAYOUT, parseLayout } from "./layout";
@@ -15,6 +15,7 @@ import { MigrationDialog } from "./MigrationDialog";
 import { EMPTY_MODEL, type ErdModel } from "./model";
 import type { DbmlDiagnostic } from "./parse";
 import { parseInWorker } from "./parseClient";
+import { Splitter } from "./Splitter";
 
 const PARSE_DELAY_MS = 250;
 export const layoutPathOf = (path: string) => `${path}.layout.json`;
@@ -26,7 +27,7 @@ export const liveErdText = (path: string) => liveTexts.get(path)?.();
 export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard: (name: string, text: string) => Promise<boolean> }) {
   const text = useDocument(path);
   const layout = useDocument(layoutPathOf(path), path);
-  const [parsed, setParsed] = useState<{ model: ErdModel; diagnostics: DbmlDiagnostic[] }>({ model: EMPTY_MODEL, diagnostics: [] });
+  const [parsed, setParsed] = useState<{ model: ErdModel; diagnostics: DbmlDiagnostic[]; ready: boolean }>({ model: EMPTY_MODEL, diagnostics: [], ready: false });
 
   // 파싱에 실패하면 마지막으로 성공한 모델을 그대로 두고 오류만 바꾼다.
   const latestParse = useRef(0);
@@ -34,7 +35,7 @@ export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard
     const ticket = ++latestParse.current;
     void parseInWorker(source).then((result) => {
       if (ticket !== latestParse.current) return; // 더 새 요청이 있다
-      setParsed((prev) => (result.ok ? { model: result.model, diagnostics: [] } : { model: prev.model, diagnostics: result.diagnostics }));
+      setParsed((prev) => (result.ok ? { model: result.model, diagnostics: [], ready: true } : { model: prev.model, diagnostics: result.diagnostics, ready: true }));
     });
   }, []);
 
@@ -120,6 +121,7 @@ export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard
             <DocNotOpen state={text.state} doc={text.doc} />
           )}
           <DiagnosticSummary diagnostics={parsed.diagnostics} />
+          <Splitter />
         </div>
         {layout.state.status !== "open" ? (
           <DocNotOpen state={layout.state} doc={layout.doc} />
@@ -132,6 +134,7 @@ export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard
           <ErdDiagram
             key={layoutRevision}
             model={parsed.model}
+            ready={parsed.ready}
             stale={parsed.diagnostics.length > 0}
             initialLayout={diskLayout ?? EMPTY_LAYOUT}
             onLayoutChange={saveLayout}
@@ -164,8 +167,11 @@ function DiagnosticSummary({ diagnostics }: { diagnostics: DbmlDiagnostic[] }) {
   const first = diagnostics[0];
   return (
     <div className="erd-diagnostics" role="status">
-      {first.from.line}번째 줄: {first.message}
-      {diagnostics.length > 1 && ` (외 ${diagnostics.length - 1}개)`}
+      <span>
+        {first.from.line}번째 줄: {first.message}
+        {diagnostics.length > 1 && ` (외 ${diagnostics.length - 1}개)`}
+      </span>
+      <button onClick={(e) => goTo(e.currentTarget.closest(".erd-text")!.querySelector(".cm-editor")!, first)}>그 줄로 가기</button>
     </div>
   );
 }

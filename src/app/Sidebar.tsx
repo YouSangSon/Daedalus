@@ -24,6 +24,7 @@ interface Props {
   newItem: (NewItem & { id: number }) | null; // 만드는 중인 것. 평면도에서도 시작하므로 App이 가진다
   onNewItem(item: NewItem | null): void;
   reveal: { folder: string } | null; // 평면도에서 고른 폴더. 그 안의 문서를 펼쳐 보인다. 같은 폴더를 다시 골라도 새 객체로 온다
+  onShow(): void; // 접혀 있으면 펼친다
   onOpenFolder(): void;
   onOpen(path: string): void;
   onCreate(kind: DocKind, name: string): Promise<boolean>; // name은 작업 폴더 기준 경로(확장자 제외)
@@ -156,6 +157,7 @@ export function Sidebar(props: Props) {
   useEffect(
     () =>
       onCommand((command) => {
+        if (command === "new" || command === "find") props.onShow();
         if (command === "new") createButton.current?.click();
         if (command === "find") {
           searchBox.current?.focus();

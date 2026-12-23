@@ -2,9 +2,21 @@
 import { useEffect, useRef } from "react";
 import { basicSetup, EditorView } from "codemirror";
 import { EditorState, type Text } from "@codemirror/state";
+import { placeholder } from "@codemirror/view";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { dbmlLanguage } from "./dbmlLanguage";
 import type { DbmlDiagnostic } from "./parse";
+
+const EXAMPLE = `// 예시입니다. 쓰기 시작하면 사라집니다.
+Table users {
+  id int [pk]
+  name varchar(80)
+}
+
+Table orders {
+  id int [pk]
+  user_id int [ref: > users.id]
+}`;
 
 interface Props {
   initial: string; // 마운트할 때만 읽는다. 디스크에서 다시 읽으면 부모가 key를 바꿔 새로 마운트한다
@@ -29,6 +41,7 @@ export function DbmlEditor({ initial, diagnostics, onChange }: Props) {
           basicSetup,
           dbmlLanguage,
           lintGutter(),
+          placeholder(EXAMPLE),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) onChangeRef.current(update.state.doc.toString());
           }),
@@ -45,6 +58,14 @@ export function DbmlEditor({ initial, diagnostics, onChange }: Props) {
   }, [diagnostics]);
 
   return <div className="dbml-editor" ref={host} />;
+}
+
+/** 오류가 난 줄로 옮긴다. */
+export function goTo(editor: HTMLElement, at: DbmlDiagnostic) {
+  const view = EditorView.findFromDOM(editor);
+  if (!view) return;
+  view.dispatch({ selection: { anchor: toCodeMirror(view.state.doc, at).from }, scrollIntoView: true });
+  view.focus();
 }
 
 // 파싱하는 동안 입력이 더 들어왔을 수 있어, 위치를 문서 범위 안으로 자른다.

@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { commandOf, isTrashKey, tabFor } from "./shortcuts";
+import { expect, test, vi } from "vitest";
+import { commandOf, isTrashKey, listenShortcuts, onCommand, tabFor } from "./shortcuts";
 
 const press = (key: string, code: string, mods: Partial<Record<"ctrlKey" | "metaKey" | "shiftKey" | "altKey", boolean>> = {}) => ({
   key, code, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods,
@@ -33,6 +33,12 @@ test("Ctrl+Tab은 두 운영체제에서 같다", () => {
   }
 });
 
+test("목록 접기는 한국어 자판의 ₩ 자리에서도 듣는다", () => {
+  expect(commandOf(press("\\", "Backslash", { ctrlKey: true }), false)).toBe("sidebar");
+  expect(commandOf(press("₩", "Backslash", { metaKey: true }), true)).toBe("sidebar");
+  expect(commandOf(press("\\", "Backslash", { metaKey: true, altKey: true }), true)).toBe(null); // CodeMirror의 들여쓰기
+});
+
 test("탭 이동은 평면도를 끼고 돌고, 9는 마지막 탭이다", () => {
   const tabs = ["a", "b"];
   expect([tabFor("next", tabs, null), tabFor("next", tabs, "b"), tabFor("previous", tabs, null)]).toEqual(["a", null, "b"]);
@@ -49,4 +55,25 @@ test("숫자패드는 NumLock이 켜졌을 때만 탭을 옮긴다", () => {
 test("휴지통 키는 Mac에서 ⌘⌫, Windows에서 Delete다", () => {
   expect([isTrashKey(press("Backspace", "Backspace", { metaKey: true }), true), isTrashKey(press("Backspace", "Backspace"), true)]).toEqual([true, false]);
   expect([isTrashKey(press("Delete", "Delete"), false), isTrashKey(press("Delete", "Delete", { shiftKey: true }), false)]).toEqual([true, false]);
+});
+
+test("듣는 함수가 도는 중에 다시 등록돼도 한 번만 부른다", () => {
+  // App은 그릴 때마다 다시 등록한다. 단축키가 화면을 바로 다시 그리면 그 일이 도는 중에 일어난다
+  let press = (_: unknown) => {};
+  listenShortcuts({ addEventListener: (_: string, run: typeof press) => (press = run) } as unknown as Window);
+  vi.stubGlobal("document", { querySelector: () => null });
+  let calls = 0;
+  let stop = () => {};
+  const listen = () => {
+    stop = onCommand(() => {
+      if (++calls > 5) throw new Error("끝없이 돈다");
+      stop();
+      listen();
+    });
+  };
+  listen();
+  press({ key: "Tab", code: "Tab", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, preventDefault() {}, stopImmediatePropagation() {} });
+  stop();
+  vi.unstubAllGlobals();
+  expect(calls).toBe(1);
 });

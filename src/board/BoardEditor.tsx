@@ -22,6 +22,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Listing } from "../api";
 import { docList } from "../app/docList";
 import { DocNotOpen, DocProblem } from "../app/DocStatus";
+import { Icon } from "../app/icons";
+import { Menu, menuAt, type MenuAt } from "../app/Menu";
 import { useDocument, type DocController } from "../app/useDocument";
 import { linkOf } from "../bridge/boardSync";
 import { parseBoard } from "./boardFile";
@@ -131,6 +133,7 @@ function Board({ initial, onScene, doc, name }: BoardProps) {
   );
 
   const [exporting, setExporting] = useState(false);
+  const [exportMenu, setExportMenu] = useState<MenuAt | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   async function exportImage(kind: "png" | "svg") {
     if (!board) return;
@@ -249,20 +252,27 @@ function Board({ initial, onScene, doc, name }: BoardProps) {
               <button onClick={() => setConfirmRemove(null)}>취소</button>
             </span>
           ) : (
-            <button onClick={() => void syncFromErd(null)} disabled={!board || syncing}>
+            <button className="tool" onClick={() => void syncFromErd(null)} disabled={!board || syncing}>
               ERD에서 갱신
               {outdated && <span className="board-sync-dot" title="ERD가 바뀌었습니다" />}
             </button>
           ))}
-        <span className="erd-export">
-          <button onClick={() => void exportImage("png")} disabled={!board || exporting}>
-            PNG 내보내기
-          </button>
-          <button onClick={() => void exportImage("svg")} disabled={!board || exporting}>
-            SVG 내보내기
-          </button>
-        </span>
+        <button className="tool export" aria-haspopup="menu" aria-expanded={exportMenu !== null} onClick={(e) => setExportMenu(menuAt(e.currentTarget))}>
+          <Icon name="export" />
+          내보내기
+          <Icon name="down" />
+        </button>
       </div>
+      {exportMenu && (
+        <Menu at={exportMenu} align="right" label="내보내기" onClose={() => setExportMenu(null)}>
+          {(["png", "svg"] as const).map((kind) => (
+            <button key={kind} role="menuitem" onClick={() => (setExportMenu(null), void exportImage(kind))} disabled={!board || exporting}>
+              <Icon name="image" />
+              {kind.toUpperCase()} 그림
+            </button>
+          ))}
+        </Menu>
+      )}
       {note && (
         <p className={note.ok ? "erd-note" : "erd-note error"} role="status">
           {note.text}
@@ -280,6 +290,7 @@ function Board({ initial, onScene, doc, name }: BoardProps) {
             else setNote({ ok: false, text: `링크는 앱 안에서 열지 않습니다: ${element.link}` });
           }}
           name={name}
+          langCode="ko-KR"
           UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false } }}
         >
           {/* 기본 메뉴의 소셜 링크·협업 항목은 오프라인 앱에서 쓸 수 없어 뺀다. */}

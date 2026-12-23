@@ -9,7 +9,8 @@ import { relinkBoards } from "../board/syncBoard";
 import { sqlToDbml, type SqlSource } from "../erd/exportErd";
 import { DocumentPane } from "./DocumentPane";
 import { FloorPlan } from "./FloorPlan";
-import type { NewItem } from "./NewItemForm";
+import { Icon } from "./icons";
+import { KIND_LABEL, KINDS, type NewItem } from "./NewItemForm";
 import { byRecency, renameRecent, touch, useRecentDocs } from "./recentDocs";
 import { onCommand, tabFor } from "./shortcuts";
 import { Sidebar } from "./Sidebar";
@@ -35,6 +36,8 @@ const draftedDocs = async () => (await api.listDrafts()).map((p) => p.replace(/\
 const sameName = (p: string) => p.normalize("NFC").toLowerCase();
 const draftOf = async (path: string) => (await draftedDocs()).find((p) => sameName(p) === sameName(path));
 
+const SIDEBAR_KEY = "daedalus.sidebar";
+
 export default function App() {
   const [workspace, setWorkspace] = useState<Workspace | null | undefined>(undefined); // undefined: 복원 중
   const list = useSyncExternalStore(docList.subscribe, docList.getState);
@@ -43,7 +46,12 @@ export default function App() {
   const [recent, editRecent] = useRecentDocs(workspace?.root ?? null);
   const [query, setQuery] = useState(""); // 문서 찾기. 사이드바 목록과 평면도가 함께 쓴다
   const [newItem, setNewItem] = useState<(NewItem & { id: number }) | null>(null);
-  const askNew = (item: NewItem | null) => setNewItem(item && { ...item, id: performance.now() }); // 같은 것을 다시 골라도 이름 칸을 새로 띄운다
+  const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== "closed");
+  const showSidebar = (open: boolean) => {
+    localStorage.setItem(SIDEBAR_KEY, open ? "open" : "closed");
+    flushSync(() => setSidebar(open)); // 펼친 목록의 단추와 입력 칸을 바로 쓴다
+  };
+  const askNew = (item: NewItem | null) => (item && showSidebar(true), setNewItem(item && { ...item, id: performance.now() })); // 같은 것을 다시 골라도 이름 칸을 새로 띄운다
   const [reveal, setReveal] = useState<{ folder: string } | null>(null);
   const [diskTick, setDiskTick] = useState(0); // 파일이 바뀌었을 수 있을 때 올린다. 평면도의 미리보기가 다시 읽는다
   const latestTabs = useRef(tabs); // 목록을 기다린 뒤에도 지금 열린 탭을 본다
@@ -350,6 +358,7 @@ export default function App() {
           if (saved && !(shown !== null && isTabStopped(shown))) setNotice("저장했습니다. 고친 내용은 자동으로도 저장됩니다.");
         });
       }
+      if (command === "sidebar") return showSidebar(!sidebar);
       if (command === "close") return void (shown !== null && closeTab(shown, true));
       const to = tabFor(command, tabs, shown);
       if (to === undefined || to === shown) return;
@@ -366,8 +375,17 @@ export default function App() {
     return (
       <main className="welcome">
         <h1>Daedalus</h1>
-        <p>ERD, 화이트보드, draw.io 파일을 둘 작업 폴더를 열어 주세요.</p>
+        <ul>
+          {KINDS.map((kind) => (
+            <li key={kind}>
+              <Icon name={kind} className={`kind-${kind}`} />
+              {KIND_LABEL[kind]}
+            </li>
+          ))}
+        </ul>
+        <p>작업 폴더를 고르면 그 안의 문서를 보여 줍니다. 새 문서도 그 폴더에 파일로 저장됩니다.</p>
         <button className="primary" onClick={() => void openFolder()}>
+          <Icon name="folder" />
           폴더 열기
         </button>
         {notice && <p className="notice">{notice}</p>}
@@ -376,7 +394,7 @@ export default function App() {
   }
 
   return (
-    <div className="layout">
+    <div className={sidebar ? "layout" : "layout wide"}>
       <Sidebar
         key={workspace.root} // 확인 창·선택 폴더 같은 상대 경로 상태를 새 작업 폴더로 넘기지 않는다
         workspace={workspace}
@@ -389,6 +407,7 @@ export default function App() {
         newItem={newItem}
         onNewItem={askNew}
         reveal={reveal}
+        onShow={() => showSidebar(true)}
         onOpenFolder={() => void openFolder()}
         onOpen={openDoc}
         onCreate={createDoc}
@@ -415,7 +434,7 @@ export default function App() {
             </button>
           </div>
         )}
-        <Tabs tabs={tabs} active={shown} onSelect={selectTab} onClose={(path) => void closeTab(path)} />
+        <Tabs tabs={tabs} active={shown} sidebar={sidebar} onSidebar={() => showSidebar(!sidebar)} onSelect={selectTab} onClose={(path) => void closeTab(path)} />
         {/* 보이지 않는 탭도 마운트해 둔다. 그 탭의 대기 중인 저장이 계속 돈다. */}
         {tabs.map((path) => (
           <section key={path} className="tab-panel" hidden={path !== shown}>
@@ -436,6 +455,7 @@ export default function App() {
             onCreate={(kind, folder) => askNew({ kind, folder })}
             onImportSql={() => void pickSql().then((file) => file && askNew({ kind: "sql", file, folder: "" }))}
             onReveal={(folder) => {
+              showSidebar(true);
               setQuery("");
               setReveal({ folder });
             }}

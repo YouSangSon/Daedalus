@@ -39,4 +39,12 @@ try {
   console.log(page.url, "\n", await evaluate("document.body.innerText"));
   writeFileSync("smoke.png", Buffer.from((await call("Page.captureScreenshot")).data, "base64"));
 }
+// 화면을 남긴 뒤에 한다. 단축키가 끝없이 돌면 화면이 멈춰 응답하지 않는다(DESIGN 36)
+const key = `new KeyboardEvent("keydown", { key: "Tab", code: "Tab", ctrlKey: true, cancelable: true })`;
+const plan = await Promise.race([
+  evaluate(`window.dispatchEvent(${key}); document.querySelector(".tab.active").innerText.includes("평면도")`),
+  wait(10_000).then(() => "응답 없음"),
+]);
+if (plan !== true) throw new Error(`Ctrl+Tab으로 평면도에 가지 못했습니다: ${plan}`);
+console.log("Ctrl+Tab 확인");
 process.exit(0);

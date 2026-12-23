@@ -6,9 +6,10 @@
   --ink: #16243a; --soft: #5b6b80; --line: #d3dbe5; --edge: #7a8ca3;
   --film: #eef2f6; --ground: #f6f8fb; --paper: #ffffff; --hover: #dde5ee;
   --tint: #dde7fb; --tint-ink: #173d96; --blue: #1f4fbf; --act: #1f4fbf; --act-hover: #193f9b; --on-act: #ffffff;
-  --board: #8a4b9e; --drawio: #a65a10; --last: #cf2f48; --wall: #16243a; --door: #a9b7c7; --dot: #c3ccd6;
+  --board: #8a4b9e; --drawio: #a65a10; --wall: #16243a; --door: #a9b7c7; --dot: #c3ccd6;
   --bad: #a81f35; --bad-film: #fdecee; --bad-line: #e58a98; --caution: #7d5200; --caution-film: #fff5d6; --caution-line: #d4a72c;
   --good: #1a7f37; --note: #fff8c5; --note-ink: #1f2328; --shade: rgba(22, 36, 58, 0.3); --shadow: rgba(22, 36, 58, 0.2);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; /* Consolas가 없으면 한국어 Windows는 거친 굴림체로 그린다 */
   color: var(--ink);
   background: var(--paper);
 }
@@ -35,10 +36,16 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .kind-board { color: var(--board); }
 .kind-drawio { color: var(--drawio); }
 
-.welcome { height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
-.welcome h1 { margin: 0; }
+.welcome { height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: var(--ground); }
+.welcome h1 { margin: 0; font-size: 32px; }
+.welcome p { margin: 0; color: var(--soft); }
+.welcome ul { display: flex; gap: 22px; margin: 0; padding: 0; list-style: none; }
+.welcome li { display: flex; align-items: center; gap: 7px; }
+.welcome .primary { display: flex; align-items: center; gap: 8px; padding: 9px 18px; }
 
 .layout { display: grid; grid-template-columns: 260px 1fr; height: 100vh; }
+.layout.wide { grid-template-columns: minmax(0, 1fr); }
+.layout.wide > .sidebar { display: none; }
 .sidebar { border-right: 1px solid var(--line); background: var(--film); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .sidebar-header { display: flex; align-items: center; gap: 6px; padding: 10px 10px 8px; }
 .sidebar-header button { display: flex; align-items: center; gap: 4px; }
@@ -92,7 +99,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .modal-backdrop { position: fixed; inset: 0; z-index: 30; background: var(--shade); display: flex; align-items: center; justify-content: center; }
 .modal { width: 380px; background: var(--paper); border-radius: 10px; padding: 16px 20px; box-shadow: 0 12px 32px var(--shadow); }
 .modal h2 { font-size: 16px; margin: 0 0 8px; }
-.modal-path { font-family: ui-monospace, monospace; word-break: break-all; background: var(--film); padding: 4px 8px; border-radius: 6px; }
+.modal-path { font-family: var(--mono); word-break: break-all; background: var(--film); padding: 4px 8px; border-radius: 6px; }
 .shortcuts h3 { margin: 12px 0 4px; font-size: 13px; color: var(--soft); }
 .shortcuts dl { margin: 0; }
 .shortcuts dl div { display: flex; justify-content: space-between; padding: 3px 0; }
@@ -102,7 +109,10 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--caution-film); border-bottom: 1px solid var(--caution-line); padding: 6px 12px; }
 .notice button { border: none; background: none; }
-.tabs { display: flex; height: 34px; border-bottom: 1px solid var(--line); background: var(--film); overflow-x: auto; flex: none; }
+.tabs { display: flex; height: 34px; border-bottom: 1px solid var(--line); background: var(--film); flex: none; }
+.tabs-list { flex: 1; min-width: 0; display: flex; overflow-x: auto; }
+.tabs-sidebar { flex: none; display: flex; align-items: center; width: 34px; padding: 0 9px; border: none; border-right: 1px solid var(--line); border-radius: 0; background: none; color: var(--soft); }
+.tabs-sidebar:focus-visible { outline-offset: -2px; }
 .tab { flex: none; display: flex; align-items: center; padding: 0 6px 0 10px; border-right: 1px solid var(--line); color: var(--soft); font-size: 13px; }
 .tab.active { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: inset 0 2px var(--blue); }
 .tab button { border: none; }
@@ -129,7 +139,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .room button:hover { background: var(--hover); color: var(--ink); }
 .card { position: absolute; display: flex; flex-direction: column; padding: 0; text-align: left; border-radius: 2px; transition: transform 0.12s, opacity 0.12s; }
 .card:hover, .card:hover:where(:not(:disabled)) { background: var(--paper); border-color: var(--blue); transform: translateY(-2px); }
-.card.last { border: 2px solid var(--last); }
+.card.last { border: 2px solid var(--act); }
 .card.dim { opacity: 0.22; }
 .card-picture { flex: 1; min-height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid var(--line); }
 .card-picture .icon { width: 44px; height: min(44px, 80%); stroke-width: 0.8; }
@@ -138,7 +148,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .erd-thumb rect { fill: var(--paper); }
 .card b { padding: 6px 9px 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card small { padding: 0 9px 7px; font-size: 12px; color: var(--soft); }
-.card.last small { color: var(--bad); font-weight: 600; }
+.card.last small { color: var(--tint-ink); font-weight: 600; }
 .others { position: absolute; display: flex; flex-direction: column; overflow-y: auto; }
 .others b { margin-bottom: 4px; font-size: 13px; font-weight: 600; }
 .others button { flex: none; display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 4px; border: none; background: none; font-size: 13px; text-align: left; }
@@ -168,16 +178,25 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .drawio-editor { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .drawio-frame { flex: 1; min-height: 0; width: 100%; border: 0; }
 
-.erd-editor { flex: 1; display: grid; grid-template-columns: minmax(280px, 38%) 1fr; min-height: 0; }
-.erd-text { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.erd-editor { flex: 1; display: grid; grid-template-columns: minmax(200px, var(--split, 38%)) minmax(0, 1fr); min-height: 0; }
+.erd-text { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.splitter { position: absolute; top: 0; bottom: 0; right: -5px; width: 9px; z-index: 5; cursor: col-resize; touch-action: none; user-select: none; -webkit-user-select: none; }
+.splitter::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 3px; }
+.splitter:hover::after, .splitter:active::after, .splitter:focus-visible::after { background: var(--blue); }
+.splitter:focus-visible { outline: none; }
+.dbml-editor .cm-placeholder { color: var(--soft); }
 .dbml-editor { flex: 1; min-height: 0; }
 .dbml-editor .cm-editor { height: 100%; font-size: 13px; }
+.dbml-editor .cm-editor .cm-scroller { font-family: var(--mono); }
 .dbml-editor .cm-editor.cm-focused { outline: none; }
-.erd-diagnostics { flex: none; padding: 6px 12px; background: var(--bad-film); color: var(--bad); border-top: 1px solid var(--bad-line); font-size: 12px; }
+.erd-diagnostics { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--bad-film); color: var(--bad); border-top: 1px solid var(--bad-line); font-size: 12px; }
+.erd-diagnostics span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.erd-diagnostics button { flex: none; padding: 2px 8px; }
 .erd-diagram { container-type: inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.erd-toolbar { flex: none; display: flex; align-items: center; gap: 2px; height: 42px; padding: 0 8px; border-bottom: 1px solid var(--line); font-size: 13px; white-space: nowrap; }
+.erd-toolbar { user-select: none; -webkit-user-select: none; flex: none; display: flex; align-items: center; gap: 2px; height: 42px; padding: 0 8px; border-bottom: 1px solid var(--line); font-size: 13px; white-space: nowrap; }
 .tool { flex: none; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border: none; background: none; }
 .tool.export { margin-left: 6px; border: 1px solid var(--edge); font-weight: 600; }
+.board-editor .tool.export { margin-left: auto; }
 .erd-toolbar select { min-width: 0; max-width: 160px; margin-left: 6px; }
 .erd-stats, .erd-stale { flex: 1; min-width: 0; padding: 0 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .erd-stats { color: var(--soft); }
@@ -190,18 +209,20 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .board-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 .board-sync .error { color: var(--bad); }
 .board-sync-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--bad); vertical-align: middle; }
-.erd-diagram .react-flow { flex: 1; }
+.erd-diagram .react-flow { flex: 1; --xy-edge-stroke: var(--edge); }
+.erd-diagram .react-flow__edge.near .react-flow__edge-path { stroke: var(--blue); stroke-width: 2.5; }
+.erd-empty { color: var(--soft); font-size: 13px; }
 .erd-diagram .react-flow__controls-button { padding: 4px; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--paper); } /* 전역 button 스타일을 되돌린다 */
 
 /* 테이블 노드. 크기는 layout.ts의 estimateSize와 맞춘다(머리글 32px, 행 24px). */
-.erd-table { background: var(--paper); border: 1px solid var(--wall); border-radius: 3px; overflow: hidden; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; min-width: 180px; }
+.erd-table { background: var(--paper); border: 1px solid var(--wall); border-radius: 3px; overflow: hidden; font: 12px var(--mono); min-width: 180px; }
 .erd-table-name { height: 32px; line-height: 32px; padding: 0 10px; background: var(--tint); font-weight: 600; white-space: nowrap; }
 .erd-column { position: relative; display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; height: 24px; padding: 0 10px; border-top: 1px solid var(--line); white-space: nowrap; }
 .erd-column-name.pk { font-weight: 700; }
 .erd-column-type { color: var(--soft); }
 .erd-column-flags { color: var(--blue); font-size: 10px; }
 .erd-table .react-flow__handle { opacity: 0; width: 6px; height: 6px; min-width: 0; min-height: 0; }
-.erd-cardinality { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--soft); }
+.erd-cardinality { font: 11px var(--mono); fill: var(--soft); }
 /* 그룹 상자: 바탕은 포인터를 받지 않아 그 위에서도 화면을 옮길 수 있다. 끌기는 이름표로만 한다 (DESIGN 26.2) */
 .erd-diagram .react-flow__node-tableGroup { pointer-events: none !important; }
 .erd-group { position: relative; width: 100%; height: 100%; box-sizing: border-box; border: 2px solid; border-radius: 8px; }
@@ -218,4 +239,4 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .migration-off, .migration-date { color: var(--soft); }
 .migration-output { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .migration-output select { align-self: flex-start; }
-.migration-sql { flex: 1; min-height: 320px; margin: 0; padding: 8px; overflow: auto; background: var(--film); border-radius: 6px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.migration-sql { flex: 1; min-height: 320px; margin: 0; padding: 8px; overflow: auto; background: var(--film); border-radius: 6px; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
