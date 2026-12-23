@@ -64,6 +64,10 @@ it("앱이 열지 못할 내용은 저장하지 않는다", async () => {
   expect(problemOf("a.drawio", "<svg/>")).not.toBeNull();
   expect(problemOf("a.drawio", '<?xml version="1.0"?>\n<mxfile><diagram/></mxfile>')).toBeNull();
   expect(problemOf("a.drawio", "<mxGraphModel/>")).toBeNull();
+  expect(problemOf("a.drawio", "<!-- a -->\n<!-- b --><mxfile/>")).toBeNull();
+  const start = performance.now();
+  expect(problemOf("a.drawio", `${"<!---->".repeat(26)}<svg/>`)).not.toBeNull();
+  expect(performance.now() - start).toBeLessThan(500); // 고치기 전에는 1초쯤 걸렸고 주석 하나마다 두 배가 됐다
   expect(problemOf("a.dbml.layout.json", '{"version":9}')).not.toBeNull();
 });
 
