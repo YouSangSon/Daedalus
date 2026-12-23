@@ -21,6 +21,9 @@ const PATHS = {
   migrate: <path d="M2 5h10M9 2l3 3-3 3M14 11H4M7 8l-3 3 3 3" />,
   sidebar: <path d="M2 3h12v10H2zM6 3v10" />,
   image: <><rect x="2" y="3" width="12" height="10" /><path d="M2 11l4-4 3 3 2-2 3 3" /></>,
+  update: <path d="M8 2v8M5 7l3 3 3-3M2.5 13.5h11" />,
+  agent: <path d="M2 3h12v10H2zM4.5 6l2 2-2 2M8.5 10h3" />,
+  feedback: <path d="M2 3h12v8H7l-3 3v-3H2z" />,
   export: <path d="M8 10V2M5 5l3-3 3 3M2.5 9v5h11V9" />,
 } satisfies Record<string, ReactNode>;
 

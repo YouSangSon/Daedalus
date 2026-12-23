@@ -1,6 +1,6 @@
 [package]
 name = "daedalus"
-version = "0.1.4"
+version = "0.1.5"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -31,7 +31,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # 휴지통과 "같은 파일인지" 확인. 둘 다 Tauri가 이미 쓰는 크레이트다.
 [target.'cfg(windows)'.dependencies]
 same-file = "1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

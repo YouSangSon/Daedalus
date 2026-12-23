@@ -1,4 +1,5 @@
 // 켜진 Windows 앱의 화면에 붙어 평면도에 시험 문서가 보이는지 확인하고 smoke.png를 남긴다(windows.yml이 부른다).
+import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -50,6 +51,30 @@ for (const [name, dark] of [["어둡게", true], ["밝게", false]]) {
   await until(`${name} 적용`, () => evaluate(`matchMedia("(prefers-color-scheme: dark)").matches === ${dark}`));
 }
 console.log("밝기 고르기 확인");
+
+const pick = async (name) => {
+  await evaluate(`document.querySelector(".workspace").click()`);
+  await until(`${name} 메뉴`, () => evaluate(`(() => {
+    const item = [...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent.trim() === "${name}");
+    item?.click();
+    return !!item;
+  })()`));
+};
+// 앱이 보여 준 경로의 MCP 서버를 저장소 밖에서 실행한다(DESIGN 40)
+await pick("코딩 에이전트 연결");
+const server = await until("MCP 경로", () => evaluate(`/node "(.+)"/.exec(document.querySelector(".mcp code")?.textContent)?.[1]`));
+await evaluate(`document.querySelector(".mcp .modal-actions button").click()`);
+const ask = (id, name, args) => JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+const input = [ask(1, "list_documents", {}), ask(2, "export_sql", { path: "shop.dbml", dialect: "postgres" })].join("\n");
+const answers = execFileSync("node", [server], { cwd: process.env.SMOKE_WORKSPACE, input, encoding: "utf8" });
+if (!answers.includes("shop.dbml") || !/CREATE TABLE/.test(answers)) throw new Error(`설치된 MCP 서버가 답하지 않습니다: ${answers}`);
+console.log("설치된 MCP 확인:", server);
+
+await pick("의견 보내기");
+await until("브라우저에 의견 양식", async () =>
+  execFileSync("powershell", ["-NoProfile", "-Command", "(Get-CimInstance Win32_Process).CommandLine"], { encoding: "utf8", maxBuffer: 1e8 }).includes("issues/new?template=feedback.yml&version="),
+);
+console.log("의견 보내기 확인");
 
 // 어두운 화면. 그 안에서 밝게 지정한 곳은 밝아야 ERD를 밝은 그림으로 내보낸다(DESIGN 37)
 await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });

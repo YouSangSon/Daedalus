@@ -45,15 +45,47 @@ fn cancel_quit(request: State<'_, QuitRequest>) {
     request.0.fetch_add(1, Ordering::SeqCst);
 }
 
-/// 새 버전을 받는 페이지를 기본 브라우저로 연다(DESIGN 35). 화면이 주소를 정하지 못하게 여기에 고정한다.
+/// 주소를 기본 브라우저로 연다. 화면이 주소를 정하지 못하게 아래 명령에 고정한 것만 넘긴다.
+fn open_page(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        // explorer.exe에 넘기면 ?나 &가 든 주소에서 브라우저 대신 폴더 창이 열리기도 한다
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (open, url) = (wide("open"), wide(url));
+        // SAFETY: 두 문자열은 0으로 끝나고 호출이 끝날 때까지 살아 있다. 나머지 포인터는 비워도 된다.
+        let code = unsafe { ShellExecuteW(std::ptr::null_mut(), open.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) } as usize;
+        if code > 32 { Ok(()) } else { Err(format!("브라우저를 열지 못했습니다(코드 {code})")) }
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new("/usr/bin/open").arg(url).spawn().map(drop).map_err(|e| format!("브라우저를 열지 못했습니다: {e}"))
+}
+
+/// 새 버전을 받는 페이지(DESIGN 35).
 #[tauri::command]
 fn open_download_page() -> Result<(), String> {
-    const PAGE: &str = "https://github.com/YouSangSon/Daedalus/releases/latest";
-    #[cfg(windows)]
-    let opener = std::path::Path::new(&std::env::var_os("SystemRoot").ok_or("Windows 폴더를 찾지 못했습니다")?).join("explorer.exe");
-    #[cfg(not(windows))]
-    let opener = "/usr/bin/open";
-    std::process::Command::new(opener).arg(PAGE).spawn().map(drop).map_err(|e| format!("다운로드 페이지를 열지 못했습니다: {e}"))
+    open_page("https://github.com/YouSangSon/Daedalus/releases/latest")
+}
+
+/// 의견을 적는 GitHub 양식(DESIGN 39). 버전과 운영체제만 채운다. 문서 이름이나 내용은 넣지 않는다.
+#[tauri::command]
+fn open_feedback_page(app: AppHandle) -> Result<(), String> {
+    let os = if cfg!(windows) { "Windows" } else { "macOS" };
+    open_page(&format!(
+        "https://github.com/YouSangSon/Daedalus/issues/new?template=feedback.yml&version={}&os={os}",
+        app.package_info().version
+    ))
+}
+
+/// 앱과 함께 설치된 MCP 서버 파일의 경로(DESIGN 40).
+#[tauri::command]
+fn mcp_server_path(app: AppHandle) -> Result<String, String> {
+    let path = app.path().resolve("mcp/daedalus-mcp.mjs", tauri::path::BaseDirectory::Resource).map_err(|e| e.to_string())?;
+    if !path.is_file() {
+        return Err("MCP 서버 파일이 없습니다. 앱을 다시 설치해 주세요.".into());
+    }
+    let path = path.to_string_lossy();
+    Ok(path.strip_prefix(r"\\?\").unwrap_or(&path).to_string()) // Windows의 긴 경로 표시. Node가 읽지 못한다
 }
 
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
@@ -159,6 +191,8 @@ pub fn run() {
             git::git_log,
             git::git_file,
             open_download_page,
+            open_feedback_page,
+            mcp_server_path,
             quit,
             cancel_quit,
         ])

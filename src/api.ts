@@ -70,6 +70,8 @@ export const api = {
   exportFile: (bytes: Uint8Array, name: string) =>
     invoke<string | null>("export_file", bytes, { headers: { "x-name": encodeURIComponent(name) } }),
   openDownloadPage: () => invoke<void>("open_download_page"),
+  mcpServerPath: () => invoke<string>("mcp_server_path"),
+  openFeedbackPage: () => invoke<void>("open_feedback_page"),
   quit: () => invoke<void>("quit"),
   cancelQuit: () => invoke<void>("cancel_quit"),
 };

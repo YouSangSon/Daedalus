@@ -1,13 +1,14 @@
 {
   "name": "daedalus",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "scripts": {
     "copy-fonts": "node -e \"fs.rmSync('public/fonts',{recursive:true,force:true});fs.cpSync('node_modules/@excalidraw/excalidraw/dist/prod/fonts','public/fonts',{recursive:true})\"",
     "fetch-drawio": "sh scripts/fetch-drawio.sh",
     "dev": "pnpm copy-fonts && pnpm fetch-drawio && vite",
-    "build": "pnpm copy-fonts && pnpm fetch-drawio && tsc && vite build",
+    "build": "pnpm copy-fonts && pnpm fetch-drawio && tsc && vite build && pnpm build-mcp",
+    "build-mcp": "vite build --config vite.mcp.config.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run"

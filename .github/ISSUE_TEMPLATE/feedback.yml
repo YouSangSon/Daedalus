@@ -1,0 +1,22 @@
+name: 의견 보내기
+description: 불편한 점, 오류, 바라는 기능을 알려 주세요
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **이 글은 누구나 볼 수 있습니다.** 회사 이름, 테이블 이름, 업무 화면처럼 공개하면 안 되는 내용은 지우고 올려 주세요.
+  - type: textarea
+    id: message
+    attributes:
+      label: 어떤 일이 있었나요?
+      description: 오류라면 무엇을 눌렀을 때 생겼는지, 화면에 나온 문구가 무엇인지 함께 적어 주세요.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 앱 버전
+  - type: input
+    id: os
+    attributes:
+      label: 운영체제

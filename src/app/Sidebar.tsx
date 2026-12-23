@@ -8,6 +8,7 @@ import {
 } from "./fileOps";
 import { Icon } from "./icons";
 import { Menu, menuAt, type MenuAt } from "./Menu";
+import { McpDialog } from "./McpDialog";
 import { Modal } from "./Modal";
 import { isTrashKey, KEYS, onCommand } from "./shortcuts";
 import { ShortcutsDialog } from "./ShortcutsDialog";
@@ -29,6 +30,8 @@ interface Props {
   reveal: { folder: string } | null; // 평면도에서 고른 폴더. 그 안의 문서를 펼쳐 보인다. 같은 폴더를 다시 골라도 새 객체로 온다
   onShow(): void; // 접혀 있으면 펼친다
   onOpenFolder(): void;
+  onCheckUpdate(): void;
+  onFeedback(): void;
   onOpen(path: string): void;
   onCreate(kind: DocKind, name: string): Promise<boolean>; // name은 작업 폴더 기준 경로(확장자 제외)
   onPickSql(): Promise<ImportedFile | null>;
@@ -62,6 +65,7 @@ export function Sidebar(props: Props) {
   const searchBox = useRef<HTMLInputElement>(null);
   const workspaceButton = useRef<HTMLButtonElement>(null);
   const [showKeys, setShowKeys] = useState(false);
+  const [showMcp, setShowMcp] = useState(false);
   const focusNext = useRef<string | null>(null); // 다시 그린 뒤 초점을 줄 줄
 
   const tree = useMemo(() => buildTree(listing), [listing]);
@@ -430,6 +434,18 @@ export function Sidebar(props: Props) {
                 <Icon name="keys" />
                 단축키 보기
               </button>
+              <button role="menuitem" onClick={() => (setTopMenu(null), setShowMcp(true))}>
+                <Icon name="agent" />
+                코딩 에이전트 연결
+              </button>
+              <button role="menuitem" onClick={() => (setTopMenu(null), props.onCheckUpdate())}>
+                <Icon name="update" />
+                업데이트 확인
+              </button>
+              <button role="menuitem" onClick={() => (setTopMenu(null), props.onFeedback())}>
+                <Icon name="feedback" />
+                의견 보내기
+              </button>
               <hr />
               <p className="menu-title">화면 밝기</p>
               {(Object.keys(THEMES) as Theme[]).map((theme) => (
@@ -508,6 +524,7 @@ export function Sidebar(props: Props) {
       )}
 
       {showKeys && <ShortcutsDialog onClose={() => (flushSync(() => setShowKeys(false)), workspaceButton.current?.focus())} />}
+      {showMcp && <McpDialog onClose={() => (flushSync(() => setShowMcp(false)), workspaceButton.current?.focus())} />}
 
       {confirm && (
         <Modal role="alertdialog" labelledBy="trash-title" onClose={cancelTrash}>

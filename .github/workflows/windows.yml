@@ -49,6 +49,7 @@ jobs:
           New-Item $key -Force | Out-Null
           Set-ItemProperty $key 'daedalus.exe' '--remote-debugging-port=9222'
           $app = Start-Process "$env:LOCALAPPDATA\Daedalus\daedalus.exe" -PassThru
+          $env:SMOKE_WORKSPACE = $ws
           node scripts/windows-smoke.mjs
           if ($LASTEXITCODE -ne 0) { throw '첫 화면이 나오지 않았습니다' }
           if ($app.HasExited) { throw '앱이 꺼졌습니다' }

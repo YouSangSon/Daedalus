@@ -17,6 +17,7 @@ import { Sidebar } from "./Sidebar";
 import { Tabs } from "./Tabs";
 import { addDoc, addFolder, docList, moveItem, removeItem, type Edit } from "./docList";
 import { affectedTabs } from "./fileOps";
+import { getVersion } from "@tauri-apps/api/app";
 import { newerVersion } from "./update";
 import { checkAllDocs, flushAll, flushTab, freezeTabs, isTabStopped, isTabUnsaved, thawTabs, unsavedTabs } from "./useDocument";
 
@@ -78,7 +79,14 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [update, setUpdate] = useState<string | null>(null); // 새 버전 번호
-  useEffect(() => void newerVersion().then(setUpdate, () => {}), []); // 인터넷 없이 쓰는 앱이라 실패는 알리지 않는다
+  const later = useRef<string | null>(null); // "나중에"를 누른 버전. 다시 확인할 때 또 띄우지 않는다
+  useEffect(() => {
+    // 인터넷 없이 쓰는 앱이라 실패는 알리지 않는다
+    const check = () => void newerVersion().then((v) => v !== later.current && setUpdate(v), () => {});
+    check();
+    const timer = setInterval(check, 60 * 60_000); // 앱을 켜 둔 사이에 나온 버전도 알린다
+    return () => clearInterval(timer);
+  }, []);
 
   const report = useCallback((e: unknown) => setNotice(String(e)), []);
 
@@ -412,10 +420,29 @@ export default function App() {
 
   const pickSql = () => api.importSqlFile().catch((e) => (report(e), null));
 
+  async function checkUpdate() {
+    try {
+      const found = await newerVersion();
+      setUpdate(found);
+      setNotice(found ? null : `최신 버전입니다(${await getVersion()}).`);
+    } catch (e) {
+      setNotice(`새 버전을 확인하지 못했습니다. 잠시 뒤 다시 해 보세요. 지금 버전은 ${await getVersion()}입니다. (${e})`);
+    }
+  }
+
+  const updateBanner = update && (
+    <div className="banner update" role="status">
+      <span>새 버전이 나왔습니다({update}). 받은 설치 파일을 실행하면 업데이트됩니다.</span>
+      <button onClick={() => void api.openDownloadPage().catch(report)}>받기</button>
+      <button onClick={() => ((later.current = update), setUpdate(null))}>나중에</button>
+    </div>
+  );
+
   if (workspace === undefined) return null;
   if (workspace === null) {
     return (
       <main className="welcome">
+        {updateBanner}
         <h1>Daedalus</h1>
         <ul>
           {KINDS.map((kind) => (
@@ -451,6 +478,8 @@ export default function App() {
         reveal={reveal}
         onShow={() => showSidebar(true)}
         onOpenFolder={() => void openFolder()}
+        onCheckUpdate={() => void checkUpdate()}
+        onFeedback={() => void api.openFeedbackPage().catch(report)}
         onOpen={openDoc}
         onCreate={createDoc}
         onPickSql={pickSql}
@@ -461,13 +490,7 @@ export default function App() {
         onFolderContents={(path) => api.folderContents(path).catch((e) => (report(e), null))}
       />
       <main className="main">
-        {update && (
-          <div className="banner update" role="status">
-            <span>새 버전이 나왔습니다({update}). 받은 설치 파일을 실행하면 업데이트됩니다.</span>
-            <button onClick={() => void api.openDownloadPage().catch(report)}>받기</button>
-            <button onClick={() => setUpdate(null)}>나중에</button>
-          </div>
-        )}
+        {updateBanner}
         {notice && (
           <div className="notice" role="status">
             {notice}

@@ -17,6 +17,8 @@ pnpm tauri build --bundles app                 # 배포 빌드
 
 Mac은 ⌘, Windows는 Ctrl을 씁니다. 앱에서는 왼쪽 위 폴더 이름을 눌러 "단축키 보기"로 볼 수 있습니다. 같은 메뉴에서 화면 밝기(컴퓨터 설정대로, 밝게, 어둡게)도 고릅니다.
 
+새 버전은 앱이 켤 때와 한 시간마다 확인해 알립니다. 같은 메뉴의 "업데이트 확인"으로 바로 확인할 수 있습니다. 불편한 점은 "의견 보내기"로 남깁니다. GitHub 계정이 필요하고, 올린 글은 공개됩니다.
+
 | 동작 | Mac | Windows |
 | --- | --- | --- |
 | 새로 만들기 / 문서 찾기 | ⌘N / ⌘P | Ctrl+N / Ctrl+P |
@@ -47,7 +49,9 @@ pnpm tauri build --bundles nsis                # src-tauri/target/release/bundle
 
 ## 코딩 에이전트에서 쓰기 (MCP)
 
-`mcp/server.mjs`는 코딩 에이전트가 문서를 읽고 고치고 SQL을 만들게 해 주는 MCP 서버입니다. 앱이 꺼져 있어도 됩니다. Node 22.18 이상과 `pnpm install`을 마친 이 저장소가 필요합니다.
+설치한 앱에는 코딩 에이전트가 문서를 읽고 고치고 SQL을 만들게 해 주는 MCP 서버가 들어 있습니다. 왼쪽 위 폴더 이름을 눌러 "코딩 에이전트 연결"을 고르고, 나온 명령을 터미널에서 한 번 실행하면 연결됩니다. Node 22 이상이 필요하고, 앱이 꺼져 있어도 됩니다.
+
+저장소의 소스로 바로 실행할 수도 있습니다. Node 22.18 이상과 `pnpm install`이 필요합니다.
 
 ```bash
 claude mcp add --scope user daedalus -- node /절대/경로/Daedalus/mcp/server.mjs
