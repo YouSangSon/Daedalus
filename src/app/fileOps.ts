@@ -1,5 +1,5 @@
 // 사이드바 파일 관리의 순수한 부분: 폴더 트리, 이름 검사, 경로 계산, 영향받는 탭 (DESIGN 26.1).
-import type { DocEntry, Listing } from "../api";
+import type { DocEntry, DocKind, Listing } from "../api";
 
 const DOC_EXTS = [".dbml", ".excalidraw", ".drawio"];
 
@@ -19,6 +19,15 @@ export function splitExt(name: string): [string, string] {
   const ext = DOC_EXTS.find((e) => name.endsWith(e)) ?? "";
   return [name.slice(0, name.length - ext.length), ext];
 }
+
+export const kindOf = (path: string): DocKind => (path.endsWith(".dbml") ? "erd" : path.endsWith(".drawio") ? "drawio" : "board");
+
+/** 폴더의 윗폴더들과 자신. "a/b" → ["a", "a/b"] */
+export const withParents = (folder: string) => folder.split("/").flatMap((_, i, parts) => (folder ? [parts.slice(0, i + 1).join("/")] : []));
+
+/** 문서 찾기. macOS는 한글 이름을 자모로 풀어 둘 수 있어 같은 꼴로 맞춰 견준다. */
+const plain = (s: string) => s.normalize("NFC").toLowerCase();
+export const matches = (path: string, query: string) => plain(path).includes(plain(query.trim()));
 
 export const renamedPath = (path: string, stem: string) => joinPath(folderOf(path), stem + splitExt(baseName(path))[1]);
 export const movedPath = (path: string, folder: string) => joinPath(folder, baseName(path));
@@ -50,4 +59,29 @@ export function buildTree({ docs, folders }: Listing): FolderNode {
   [...folders].sort().forEach(nodeOf);
   for (const doc of docs) nodeOf(folderOf(doc.path)).docs.push(doc);
   return root;
+}
+
+export const allFolders = (node: FolderNode): string[] => [node.path, ...node.folders.flatMap(allFolders)];
+export const allDocs = (node: FolderNode): DocEntry[] => [...node.docs, ...node.folders.flatMap(allDocs)];
+
+export type SidebarRow =
+  | { type: "folder"; path: string; label: string; depth: number; open: boolean; count: number }
+  | { type: "doc"; doc: DocEntry; depth: number };
+
+/** 사이드바에 보일 줄. 하위 폴더가 하나뿐인 폴더는 그 하위 폴더와 한 줄로 묶고, 줄은 맨 안쪽 폴더를 가리킨다. */
+export function sidebarRows(node: FolderNode, open: ReadonlySet<string>, depth = 0): SidebarRow[] {
+  return [
+    ...node.folders.flatMap((folder): SidebarRow[] => {
+      let inner = folder;
+      let label = folder.name;
+      while (inner.docs.length === 0 && inner.folders.length === 1) {
+        inner = inner.folders[0];
+        label += `/${inner.name}`;
+      }
+      const isOpen = open.has(inner.path);
+      const row = { type: "folder" as const, path: inner.path, label, depth, open: isOpen, count: allDocs(inner).length };
+      return isOpen ? [row, ...sidebarRows(inner, open, depth + 1)] : [row];
+    }),
+    ...node.docs.map((doc) => ({ type: "doc" as const, doc, depth })),
+  ];
 }

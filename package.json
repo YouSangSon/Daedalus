@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "copy-fonts": "mkdir -p public && rm -rf public/fonts && cp -R node_modules/@excalidraw/excalidraw/dist/prod/fonts public/fonts",
+    "copy-fonts": "node -e \"fs.rmSync('public/fonts',{recursive:true,force:true});fs.cpSync('node_modules/@excalidraw/excalidraw/dist/prod/fonts','public/fonts',{recursive:true})\"",
     "fetch-drawio": "sh scripts/fetch-drawio.sh",
     "dev": "pnpm copy-fonts && pnpm fetch-drawio && vite",
     "build": "pnpm copy-fonts && pnpm fetch-drawio && tsc && vite build",

@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daedalus 화면 개편 시안</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color: #16243a; background: #d5dce5; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid #1f4fbf; outline-offset: 1px; }
+
+/* 시안을 보는 틀 */
+.viewer { position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; padding: 10px 24px; background: #16243a; color: #fff; }
+.viewer h1 { font-size: 15px; margin: 0 auto 0 0; }
+[hidden] { display: none !important; }
+.seg { display: flex; border: 1px solid #51647f; border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; background: none; color: #c9d3df; padding: 4px 14px; }
+.seg button[aria-pressed=true] { background: #fff; color: #16243a; font-weight: 600; }
+.new.dark :focus-visible { outline-color: #9dbbff; }
+.viewer :focus-visible { outline-color: #9dbbff; }
+#stage { display: flex; gap: 24px; justify-content: center; padding: 24px; }
+.shot h2 { font-size: 14px; margin: 0 0 8px; }
+.fit { overflow: hidden; border-radius: 10px; box-shadow: 0 10px 30px rgba(22,36,58,.28); }
+.frame { width: 1280px; height: 800px; transform-origin: 0 0; background: #fff; display: flex; flex-direction: column; position: relative; }
+.titlebar { height: 30px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 13px; font-weight: 600; color: #6a7788; background: #fff; }
+.titlebar i { width: 12px; height: 12px; border-radius: 50%; background: #d3d7dc; }
+.body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px 1fr; }
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.erd { flex: 1; min-height: 0; display: grid; grid-template-columns: 38% 1fr; }
+.pic { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.canvas { flex: 1; min-height: 0; background: radial-gradient(#c3ccd6 1px, transparent 1px) 0 0/20px 20px; }
+.canvas svg { width: 100%; height: 100%; display: block; }
+pre.code { margin: 0; overflow: auto; font: 13px/18px ui-monospace, SFMono-Regular, Menlo, monospace; display: grid; grid-template-columns: 44px 1fr; align-content: start; }
+pre.code span.n { text-align: right; padding-right: 12px; user-select: none; }
+#why { max-width: 1280px; margin: -8px auto 24px; padding: 0 24px; font-size: 15px; }
+#notes { max-width: 1280px; margin: 0 auto; padding: 0 24px 48px; }
+#notes h2 { font-size: 16px; margin: 0 0 8px; }
+#notes table { border-collapse: collapse; width: 100%; background: #fff; border-radius: 8px; overflow: hidden; }
+#notes td, #notes th { text-align: left; vertical-align: top; padding: 9px 14px; border-bottom: 1px solid #dfe5ec; }
+#notes th { font-weight: 600; background: #eef2f6; }
+#notes td:first-child { white-space: nowrap; font-weight: 600; }
+
+/* 지금 화면: App.css의 값을 그대로 옮겼다 */
+.old { color: #1f2328; }
+.old button { border: 1px solid #d0d7de; background: #f6f8fa; border-radius: 6px; padding: 4px 10px; }
+.old select { padding: 3px 6px; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; }
+.old .side { border-right: 1px solid #d0d7de; background: #f6f8fa; display: flex; flex-direction: column; min-height: 0; }
+.old .head { display: flex; justify-content: space-between; align-items: center; padding: 12px; }
+.old .acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px; }
+.old .list { overflow: auto; padding: 0 6px 24px; flex: 1; }
+.old .row { display: flex; align-items: center; border-radius: 6px; }
+.old .row.on { background: #ddf4ff; }
+.old .row button { border: 0; background: none; }
+.old .row .m { flex: 1; text-align: left; padding: 5px 6px; display: flex; gap: 6px; align-items: center; word-break: break-all; }
+.old .row .d { color: #8c959f; padding: 2px 6px; }
+.old .k { font-size: 11px; border-radius: 4px; padding: 0 4px; flex: none; }
+.old .k.erd-k { background: #dafbe1; color: #1a7f37; } .old .k.board-k { background: #fbefff; color: #8250df; } .old .k.drawio-k { background: #fff1e5; color: #bc4c00; }
+.old .tabs { display: flex; border-bottom: 1px solid #d0d7de; background: #f6f8fa; }
+.old .tab { border-right: 1px solid #d0d7de; } .old .tab.on { background: #fff; }
+.old .tab button { border: 0; background: none; }
+.old .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #d0d7de; }
+.old .bar .r { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+.old .erd > pre { border-right: 1px solid #d0d7de; } .old .n { background: #f5f5f5; color: #6c6c6c; }
+.old .msg { color: #656d76; padding: 16px; }
+.old .stat { color: #656d76; font-size: 12px; }
+
+/* 바뀐 화면 */
+.new { color-scheme: light; --ink: #16243a; --soft: #5b6b80; --line: #d3dbe5; --edge: #7a8ca3; --film: #eef2f6; --ground: #f6f8fb; --paper: #fff; --hover: #dde5ee; --tint: #dde7fb; --tintink: #173d96;
+  --blue: #1f4fbf; --act: #1f4fbf; --act2: #193f9b; --board: #8a4b9e; --drawio: #a65a10; --thread: #cf2f48; --warn: #a81f35; --wall: #16243a; --door: #a9b7c7; --wire: #6d7f96; --dot: #c3ccd6; --kw: #770088; --num: #116644; color: var(--ink); }
+/* 어두운 화면: 청사진. 짙은 남색 종이에 옅은 선 */
+.new.dark { color-scheme: dark; --ink: #e3ecf8; --soft: #a3b5cd; --line: #2f4767; --edge: #6483a6; --film: #0d1d33; --ground: #12294a; --paper: #183459; --hover: #24446f; --tint: #234a80; --tintink: #dbe8ff;
+  --blue: #93b9ff; --act: #2f66d6; --act2: #3f76e6; --board: #d9a5ea; --drawio: #f0b06a; --thread: #ff6f83; --warn: #ff9aa8; --wall: #c4d6ee; --door: #54708f; --wire: #8ba6c6; --dot: #2b4a72; --kw: #e2a3f0; --num: #86d9ae; }
+.new.dark .titlebar { background: var(--film); color: var(--soft); } .new.dark .titlebar i { background: #3b5475; }
+.new .main { background: var(--paper); } .new.dark .erd > pre, .new.dark .tab.on { background: var(--ground); } .new.dark .bar { background: var(--ground); }
+.new .canvas { background-color: var(--ground); background-image: radial-gradient(var(--dot) 1px, transparent 1px); } .new:not(.dark) .canvas { background-color: #fff; }
+.new button { border: 0; background: none; border-radius: 5px; padding: 0; }
+.new svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
+.new .side { background: var(--film); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; position: relative; }
+.new .head { display: flex; align-items: center; gap: 6px; padding: 10px 10px 8px; }
+.new .ws { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; padding: 4px 6px !important; font-weight: 700; text-align: left; }
+.new .ws span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new .ws:hover, .new .tool:hover, .new .row:hover { background: var(--hover); }
+.new .create { display: flex; align-items: center; gap: 4px; background: var(--act); color: #fff; font-weight: 600; font-size: 13px; padding: 5px 10px 5px 7px !important; }
+.new .create:hover { background: var(--act2); }
+.new .find { margin: 0 10px 8px; display: flex; align-items: center; gap: 6px; padding: 0 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 5px; color: var(--soft); }
+.new input::placeholder { color: var(--soft); opacity: 1; }
+.new .find:focus-within { border-color: var(--blue); }
+.new .find input { border: 0; outline: 0; background: none; padding: 5px 0; width: 100%; font-size: 13px; color: var(--ink); }
+.new .list { flex: 1; overflow: auto; padding: 0 6px 20px; }
+.new .row { display: flex; align-items: center; border-radius: 5px; height: 28px; }
+.new .row.on { background: var(--tint); color: var(--tintink); font-weight: 600; }
+.new .row .m { flex: 1; min-width: 0; height: 28px; display: flex; align-items: center; gap: 6px; text-align: left; font-size: 13px; }
+.new .row .m span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new .row .m small { color: var(--soft); font-size: 12px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.new .row .c { color: var(--soft); font-size: 12px; padding: 0 4px; }
+.new .row .d { color: var(--soft); width: 24px; height: 24px; }
+.new .tw { transition: transform .12s; color: var(--soft); } .new .tw.open { transform: rotate(90deg); }
+.new .kind-erd { color: var(--blue); } .new .kind-board { color: var(--board); } .new .kind-drawio { color: var(--drawio); }
+.new .none { color: var(--soft); padding: 8px; font-size: 13px; }
+.new .menu { position: absolute; z-index: 9; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 5px; box-shadow: 0 10px 28px rgba(22,36,58,.2); min-width: 210px; }
+.new .menu button { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; padding: 6px 8px; }
+.new .menu button:hover { background: var(--film); }
+.new .row { position: relative; } .new .rowmenu { right: 4px; top: 27px; min-width: 190px; font-weight: 400; color: var(--ink); font-size: 13px; }
+.new .row.up .rowmenu { top: auto; bottom: 27px; }
+.new .movelist { max-height: 240px; overflow: auto; width: 236px; } .new .movelist p { margin: 0; padding: 5px 8px; font-size: 12px; color: var(--soft); } .new .movelist button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new .danger { color: var(--warn); }
+.new .menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 0; }
+.new .menu label { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 6px 33px; font-size: 12px; color: var(--soft); }
+.new .menu select { border: 1px solid var(--line); border-radius: 5px; background: var(--paper); padding: 2px 4px; color: var(--ink); }
+.new .namer { margin: 0 10px 8px; padding: 9px; background: var(--paper); border: 1px solid var(--blue); border-radius: 6px; font-size: 13px; }
+.new .namer input { width: 100%; border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; margin: 5px 0; }
+.new .namer div { color: var(--soft); font-size: 12px; }
+.new .tabs { display: flex; background: var(--film); border-bottom: 1px solid var(--line); height: 34px; flex: none; }
+.new .tab { display: flex; align-items: center; border-right: 1px solid var(--line); padding: 0 6px 0 10px; font-size: 13px; color: var(--soft); }
+.new .tab button { height: 100%; display: flex; align-items: center; gap: 6px; }
+.new .tab .x { width: 24px; height: 24px; justify-content: center; margin-left: 4px; color: var(--soft); } .new .tab .x:hover { background: var(--hover); }
+.new .tab.on { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: inset 0 2px var(--blue); }
+.new .bar { display: flex; align-items: center; gap: 2px; height: 42px; flex: none; padding: 0 8px; border-bottom: 1px solid var(--line); position: relative; white-space: nowrap; font-size: 13px; }
+.new .tool { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px !important; }
+.new .bar .sp { flex: 1; } .new .stat { color: var(--soft); font-size: 12px; padding: 0 8px; }
+.new .pic { container-type: inline-size; }
+@container (max-width: 560px) { .new .stat, .new .tool:not(.out) span { display: none; } }
+.new .out { border: 1px solid var(--edge) !important; margin-left: 6px; font-weight: 600; }
+.new .erd > pre { border-right: 1px solid var(--line); padding-top: 6px; } .new .n { color: var(--soft); }
+/* 첫 화면: 작업 폴더 평면도 */
+.new .plan { flex: 1; min-height: 0; background: var(--ground); overflow: hidden auto; }
+.new .sheet { position: relative; overflow: hidden; }
+.new .sheet > svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.new .room { position: absolute; display: flex; align-items: center; gap: 8px; height: 28px; font-size: 13px; }
+.new .room b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .new .room small { color: var(--soft); font-size: 12px; white-space: nowrap; }
+.new .room > button { width: 24px; height: 24px; display: grid; place-items: center; flex: none; color: var(--soft); } .new .room > button:hover { background: var(--hover); color: var(--ink); }
+.new .card { position: absolute; width: 184px; background: var(--paper); border: 1px solid var(--edge); border-radius: 2px; text-align: left; display: flex; flex-direction: column; transition: transform .12s, opacity .12s; }
+.new .card:hover { border-color: var(--blue); transform: translateY(-2px); }
+.new .card.last { border: 2px solid var(--thread); }
+.new .card.dim { opacity: .22; }
+.new .card > span { flex: 1; min-height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid var(--line); }
+.new .card svg.p { width: 100%; height: 100%; } .new .card > span > svg.i { width: 44px; height: min(44px, 80%); stroke-width: .8; }
+.new .card b { display: block; padding: 6px 9px 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.new .card small { padding: 0 9px 7px; font-size: 12px; color: var(--soft); } .new .card.last small { color: var(--warn); font-weight: 600; }
+.new .roommenu { min-width: 150px; right: auto !important; left: 0; }
+.new .thread { fill: none; stroke: var(--thread); stroke-width: 2.500; stroke-linejoin: round; stroke-linecap: round; }
+.new .others { position: absolute; display: flex; flex-direction: column; overflow-y: auto; padding-left: 4px; } .new .others b { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.new .others button { flex: none; display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 4px; margin-left: -4px; font-size: 13px; text-align: left; } .new .others button:hover { background: var(--hover); }
+.new .others span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .new .others small { color: var(--soft); }
+.new .room > button.more { width: auto; font-size: 12px; padding: 0 4px; white-space: nowrap; }
+.new .first { position: absolute; } .new .first h2 { font-size: 24px; line-height: 1.3; margin: 0 0 6px; } .new .first p { margin: 0 0 18px; color: var(--soft); }
+.new .first div { display: flex; flex-wrap: wrap; gap: 8px; } .new .first button { display: flex; align-items: center; gap: 8px; border: 1px solid var(--edge); background: var(--paper); padding: 8px 14px; } .new .first button:hover { border-color: var(--blue); }
+.new .fresh .thread { stroke-dasharray: 1; animation: pull .3s ease-in-out backwards; }
+@keyframes pull { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { .new .fresh .thread { animation: none; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="viewer">
+  <h1>Daedalus 화면 개편 시안</h1>
+  <div class="seg" id="scene" aria-label="볼 장면"><button data-v="home">첫 화면</button><button data-v="erd">ERD 편집</button></div>
+  <div class="seg" id="set" aria-label="작업 폴더 예시"><button data-v="normal">보통 폴더</button><button data-v="many">폴더가 많을 때</button><button data-v="none">문서가 없을 때</button></div>
+  <div class="seg" id="size" aria-label="창 크기"><button data-v="s">작은 창</button><button data-v="m">기본 창</button><button data-v="l">큰 창</button></div>
+  <div class="seg" id="theme" aria-label="밝기"><button data-v="light">밝게</button><button data-v="dark">어둡게</button></div>
+  <div class="seg" id="mode" aria-label="비교 방식"><button data-v="old">지금</button><button data-v="new">바뀐 뒤</button><button data-v="both">나란히</button></div>
+</header>
+<main id="stage">
+  <section class="shot" id="s-old"><h2>지금</h2><div class="fit"><div class="frame old"></div></div></section>
+  <section class="shot" id="s-new"><h2>바뀐 뒤</h2><div class="fit"><div class="frame new"></div></div></section>
+</main>
+<p id="why">작업 폴더를 평면도로 그립니다. 폴더는 방, 문서는 그 방에 놓인 도면입니다. 빨간 실은 최근에 연 문서 네 개를 순서대로 잇습니다. 최근일수록 진하고, 실 끝에 마지막 작업이 있습니다.</p>
+<section id="notes">
+  <h2>바뀌는 점</h2>
+  <table>
+    <tr><th>화면</th><th>바뀌는 점</th><th>만들 때 필요한 일</th></tr>
+    <tr><td>사이드바</td><td>만들기 버튼 5개를 "새로 만들기" 하나로 모읍니다. 폴더는 접힌 채로 시작하고, 하위 폴더가 하나뿐이면 한 줄로 묶습니다. 이름은 꺾이지 않습니다. 방향키로 오가고, ⋯ 메뉴에서 문서를 다른 폴더로 옮길 수 있습니다.</td><td>목록 그리기와 방향키 이동을 만듭니다. 옮기기는 끌어 놓기가 쓰는 기능을 그대로 부릅니다.</td></tr>
+    <tr><td>문서 찾기</td><td>이름이나 폴더 일부를 입력하면 문서만 추려 보여 줍니다.</td><td>이미 읽은 목록에서 거르므로 파일을 다시 읽지 않습니다.</td></tr>
+    <tr><td>첫 화면</td><td>빈 화면 대신 작업 폴더의 평면도를 보여 줍니다. 방 이름 옆 +로 그 폴더에 바로 새 문서를 만들고, 문서 찾기에 입력하면 맞지 않는 도면이 흐려집니다. 폴더가 창에 다 들어가지 않으면 최근에 쓴 것만 방으로 그리고 나머지는 이름만 모읍니다. 문서를 보다가 맨 앞 "평면도" 탭으로 언제든 돌아옵니다.</td><td>최근 문서 순서를 앱 설정에 새로 저장하고, 방 배치와 실을 그리는 코드를 새로 만들어야 합니다. 미리보기는 ERD만 저장된 위치로 그립니다.</td></tr>
+    <tr><td>ERD 도구 줄</td><td>두 줄을 한 줄로 줄입니다. SQL, PNG, SVG는 "내보내기"에 모으고 SQL 방언도 그 안에서 고릅니다.</td><td>버튼 자리만 옮깁니다. 내보내는 결과는 같습니다.</td></tr>
+    <tr><td>어두운 화면</td><td>짙은 남색 종이에 옅은 선을 그린 청사진 모양입니다. macOS와 Windows의 밝기 설정을 따라갑니다. PNG와 SVG는 늘 밝게 내보냅니다.</td><td>지금 밝은 테마로 고정한 것을 풀고, ERD·화이트보드·draw.io 편집기에 각각 테마를 넘겨야 합니다.</td></tr>
+    <tr><td>탭</td><td>문서 종류를 기호로 보여 주고, 지금 보는 탭을 파란 선으로 표시합니다.</td><td>모양만 바꿉니다.</td></tr>
+  </table>
+</section>
+<script>
+const doc = ([path, kind, when]) => ({ path, kind, when });
+const NORMAL = [
+  ["db/shop.dbml","erd","방금 전"], ["services/order-api/db/orders.dbml","erd","어제"],
+  ["services/order-api/docs/design/order-flow.drawio","drawio","어제"], ["services/payment-api/db/payments.dbml","erd","12월 18일"],
+  ["services/payment-api/docs/meeting/decline-cases.excalidraw","board","12월 17일"], ["docs/planning/specs/shop-overview.excalidraw","board","12월 15일"],
+  ["infra/docs/network/production/vpc.drawio","drawio","12월 11일"],
+];
+const MANY = [
+  ["services/order-api/db/orders.dbml","erd","방금 전"], ["services/coupon-api/db/coupons.dbml","erd","오늘"], ["db/shop.dbml","erd","어제"], ["web/admin/docs/menu-map.excalidraw","board","어제"],
+  ["services/order-api/docs/order-flow.drawio","drawio","12월 19일"], ["services/payment-api/db/payments.dbml","erd","12월 18일"], ["services/order-api/docs/cancel-cases.excalidraw","board","12월 18일"], ["services/payment-api/docs/decline-cases.excalidraw","board","12월 17일"],
+  ["docs/shop-overview.excalidraw","board","12월 15일"], ["infra/network/vpc.drawio","drawio","12월 11일"], ["services/user-api/db/users.dbml","erd","12월 9일"], ["services/search-api/docs/index-flow.drawio","drawio","12월 4일"],
+  ["services/delivery-api/db/delivery.dbml","erd","11월 28일"], ["services/notice-api/db/notices.dbml","erd","11월 20일"], ["web/store/docs/checkout.excalidraw","board","11월 13일"], ["data/warehouse/sales.dbml","erd","11월 6일"],
+];
+const DOCS = NORMAL.map(doc);
+const EMPTY = ["logs/tmp/validation", "scripts/runs/dev"];
+const LABEL = { erd: "ERD", board: "화이트보드", drawio: "draw.io" };
+const EXT = { erd: ".dbml", board: ".excalidraw", drawio: ".drawio" };
+const ICON = {
+  erd: '<rect x="1.5" y="2" width="6" height="5"/><rect x="8.5" y="9" width="6" height="5"/><path d="M4.500 7v4.500h4"/>',
+  board: '<path d="M2 12c2-7 4-9 5-8s-3 7-1.500 7.500S10 5 11.500 6s-1.500 5 2.500 5"/>',
+  drawio: '<rect x="5" y="1.500" width="6" height="4"/><path d="M8 5.500V9M3.500 12V9h9v3"/><circle cx="3.500" cy="13" r="1.300"/><circle cx="12.500" cy="13" r="1.300"/>',
+  sql: '<ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.100 2.200 2 5 2s5-.9 5-2V4M3 8c0 1.100 2.200 2 5 2s5-.9 5-2"/>',
+  folder: '<path d="M1.500 4V12.500h13V5H8L6.500 3h-5z"/>', plan: '<path d="M2 2.500h12v11H2zM8 2.500v4M8 9.500v4M2 8h3.500M9.500 8H14"/>', plus: '<path d="M8 3v10M3 8h10"/>', chev: '<path d="M6 4l4 4-4 4"/>', down: '<path d="M4.500 6.500L8 10l3.500-3.500"/>',
+  find: '<circle cx="7" cy="7" r="4"/><path d="M10 10l4 4"/>', x: '<path d="M4.500 4.500l7 7M11.500 4.500l-7 7"/>', dots: '<path d="M3.500 8h.01M8 8h.01M12.500 8h.01" stroke-width="2.200"/>',
+  tidy: '<rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/>',
+  migrate: '<path d="M2 5h10M9 2l3 3-3 3M14 11H4M7 8l-3 3 3 3"/>', image: '<rect x="2" y="3" width="12" height="10"/><path d="M2 11l4-4 3 3 2-2 3 3"/>', out: '<path d="M8 10V2M5 5l3-3 3 3M2.500 9v5h11V9"/>',
+};
+const icon = (n, c = "") => `<svg class="i ${c}" viewBox="0 0 16 16" aria-hidden="true">${ICON[n]}</svg>`;
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const base = (p) => p.split("/").pop(), dir = (p) => p.split("/").slice(0, -1).join("/");
+const SIZE = { s: [900, 640], m: [1280, 820], l: [1680, 1040] };
+const S = { theme: "light", size: "m", set: "normal", scene: "home", mode: "new", active: null, tabs: [], open: new Set(["db"]), q: "", where: null, menu: null, naming: null };
+
+function tree() {
+  const root = { path: "", name: "", folders: [], docs: [] };
+  const at = (p) => p.split("/").filter(Boolean).reduce((n, name) => {
+    let f = n.folders.find((x) => x.name === name);
+    if (!f) n.folders.push((f = { path: n.path ? `${n.path}/${name}` : name, name, folders: [], docs: [] }));
+    return f;
+  }, root);
+  EMPTY.forEach(at); DOCS.forEach((d) => at(dir(d.path)).docs.push(d));
+  const sort = (n) => { n.folders.sort((a, b) => a.name.localeCompare(b.name)); n.folders.forEach(sort); };
+  sort(root); return root;
+}
+const count = (n) => n.docs.length + n.folders.reduce((s, f) => s + count(f), 0);
+
+const TABLES = {
+  users: [30, 40, [["id","int","PK"],["email","varchar(255)",""],["name","varchar(50)",""]]],
+  orders: [330, 40, [["id","int","PK"],["user_id","int",""],["status","varchar(20)",""],["ordered_at","timestamp",""]]],
+  products: [30, 300, [["id","int","PK"],["name","varchar(100)",""],["price","int",""]]],
+  order_items: [330, 300, [["order_id","int","PK"],["product_id","int","PK"],["quantity","int",""]]],
+};
+const W = 210;
+function diagram(neu) {
+  const ink = neu ? "var(--ink)" : "#16243a", line = neu ? "var(--wire)" : "#8c959f";
+  const edge = (d) => `<path d="${d}" fill="none" stroke="${line}"/>`;
+  return `<svg viewBox="0 -10 570 640" preserveAspectRatio="xMidYMin meet" role="img" aria-label="shop ERD">
+  ${edge("M240 84H285V108H330")}${edge("M435 168V300")}${edge("M240 344H285V368H330")}` +
+  Object.entries(TABLES).map(([n, [x, y, cols]]) => `<g transform="translate(${x} ${y})" font-family="ui-monospace,Menlo,monospace" font-size="12">
+    <rect width="${W}" height="${32 + cols.length * 24}" rx="${neu ? 3 : 6}" fill="${neu ? "var(--paper)" : "#fff"}" stroke="${neu ? "var(--wall)" : "#8c959f"}"/>
+    <path d="M.5 32V${neu ? 3 : 6}a${neu ? 2.500 : 5.500} ${neu ? 2.500 : 5.500} 0 0 1 ${neu ? "2.500-2.500" : "5.500-5.500"}H${W - (neu ? 3 : 6)}a${neu ? 2.500 : 5.500} ${neu ? 2.500 : 5.500} 0 0 1 ${neu ? "2.500 2.500" : "5.500 5.500"}V32z" fill="${neu ? "var(--tint)" : "#e7ecf0"}"/>
+    <text x="10" y="21" font-weight="600" fill="${ink}">${n}</text>` +
+    cols.map(([c, t, k], i) => `<path d="M.5 ${32 + i * 24}H${W - .5}" stroke="${neu ? "var(--line)" : "#dfe5ec"}"/><text x="10" y="${48 + i * 24}" font-weight="${k ? 700 : 400}" fill="${ink}">${c}</text><text x="100" y="${48 + i * 24}" fill="${neu ? "var(--soft)" : "#5b6b80"}">${t}</text><text x="${W - 10}" y="${48 + i * 24}" text-anchor="end" font-size="10" fill="${neu ? "var(--blue)" : "#8250df"}">${k}</text>`).join("") + "</g>").join("") + "</svg>";
+}
+const BOXES = { "services/coupon-api/db/coupons.dbml": [[180, 180], [20, 20], [340, 20], [340, 350]], "db/shop.dbml": [[30, 40], [330, 40], [30, 300], [330, 300]], "services/order-api/db/orders.dbml": [[180, 20], [20, 200], [340, 200], [180, 380]], "services/payment-api/db/payments.dbml": [[20, 170], [330, 60], [330, 290]] };
+const thumb = (p) => { const b = BOXES[p]; return `<svg class="p" viewBox="-40 -10 640 500" aria-hidden="true"><g stroke="var(--blue)" stroke-width="4" fill="none">${b.slice(1).map(([x, y]) => `<path d="M${b[0][0] + 100} ${b[0][1] + 50}L${x + 100} ${y + 50}"/>`).join("")}</g>${b.map(([x, y]) => `<g fill="var(--paper)" stroke="var(--blue)" stroke-width="4"><rect x="${x}" y="${y}" width="200" height="104"/><path d="M${x} ${y + 32}h200"/></g>`).join("")}</svg>`; };
+const flow = () => `<svg viewBox="0 0 900 600" role="img" aria-label="주문 흐름 그림"><g font-size="17" text-anchor="middle" fill="var(--ink, #16243a)">` +
+  ["주문 접수", "결제", "배송"].map((t, i) => `<rect x="${90 + i * 260}" y="230" width="180" height="76" rx="8" fill="var(--paper, #fff)" stroke="var(--ink, #16243a)" stroke-width="1.500"/><text x="${180 + i * 260}" y="274">${t}</text>${i < 2 ? `<path d="M${274 + i * 260} 268h64m-9-6l9 6-9 6" fill="none" stroke="var(--ink, #16243a)" stroke-width="1.500"/>` : ""}`).join("") + "</g></svg>";
+const code = () => {
+  const refs = { "orders.user_id": "users.id", "order_items.order_id": "orders.id", "order_items.product_id": "products.id" };
+  const lines = Object.entries(TABLES).flatMap(([n, [, , cols]]) => [`<b style="color:var(--kw, #770088);font-weight:400">Table</b> ${n} {`, ...cols.map(([c, t, k]) => {
+    const o = [k && "pk", refs[`${n}.${c}`] && `ref: &gt; ${refs[`${n}.${c}`]}`].filter(Boolean).join(", ");
+    return `  ${c} ${t.replace(/\d+/, (d) => `<b style="color:var(--num, #116644);font-weight:400">${d}</b>`)}${o ? ` [${o}]` : ""}`;
+  }), "}", ""]);
+  return `<pre class="code">${lines.map((l, i) => `<span class="n">${i + 1}</span><span>${l || " "}</span>`).join("")}</pre>`;
+};
+const titlebar = '<div class="titlebar"><i></i><i></i><i></i>Daedalus</div>';
+const active = () => DOCS.find((d) => d.path === S.active);
+
+function oldView() {
+  const rows = (n, depth) => n.folders.map((f) => `<div class="row"><button class="m" style="padding-left:${6 + depth * 14}px"><span style="width:10px;color:#656d76">▾</span>${esc(f.name)}</button><button class="d" tabindex="-1">⋯</button></div>${rows(f, depth + 1)}`).join("") +
+    n.docs.map((d) => `<div class="row ${d.path === S.active ? "on" : ""}"><button class="m" data-doc="${esc(d.path)}" style="padding-left:${6 + depth * 14}px"><span class="k ${d.kind}-k">${LABEL[d.kind]}</span>${esc(base(d.path))}</button><button class="d" tabindex="-1">⋯</button></div>`).join("");
+  const a = S.scene === "home" ? null : active();
+  return `${titlebar}<div class="body"><aside class="side"><div class="head"><strong>shop-platform</strong><button>폴더 열기</button></div>
+  <div class="acts">${["새 ERD", "새 화이트보드", "새 draw.io", "SQL 가져오기", "새 폴더"].map((t) => `<button>${t}</button>`).join("")}</div><div class="list">${rows(tree(), 0)}</div></aside>
+  <div class="main">${a ? `<div class="tabs">${S.tabs.map((p) => `<div class="tab ${p === S.active ? "on" : ""}"><button data-doc="${esc(p)}">${esc(base(p))}</button><button data-close="${esc(p)}" aria-label="닫기">×</button></div>`).join("")}</div>` +
+    (a.kind === "erd" ? `<div class="erd">${code()}<div class="pic"><div class="bar"><button>자동 정렬</button><span class="stat">테이블 4 · 관계 3</span><div class="r"><select aria-label="SQL 방언"><option>PostgreSQL</option></select><button>SQL 내보내기</button><button>마이그레이션</button><button>PNG</button><button>SVG</button><button>화이트보드로 복사</button></div></div><div class="canvas">${diagram(false)}</div></div></div>` : `<div class="canvas">${flow()}</div>`)
+    : '<p class="msg">왼쪽에서 문서를 고르세요.</p>'}</div></div>`;
+}
+
+// 방 = 문서가 있는 맨 위 폴더. 그 안에서 여러 하위 폴더로 갈리면 하위 폴더마다 한 방
+function rooms() {
+  const out = [], root = tree(), has = (n) => n.folders.filter(count);
+  if (root.docs.length) out.push({ path: "", name: "shop-platform", docs: root.docs });
+  const all = (n) => [...n.docs, ...n.folders.flatMap(all)];
+  for (const f of has(root)) for (const n of f.docs.length || has(f).length < 2 ? [f] : has(f)) out.push({ path: n.path, name: n.path, docs: all(n) });
+  return out.map((m) => ({ ...m, docs: m.docs.sort((a, b) => DOCS.indexOf(a) - DOCS.indexOf(b)) }));
+}
+const P = { x: 28, y: 24, door: 58, card: 184 }; // 평면도 치수. 나머지는 창 크기에서 정한다
+function measure() {
+  const [w, h] = SIZE[S.size], tall = h - 64; // 제목 줄 30 + 탭 줄 34
+  P.w = w - 260 - 56; P.cols = Math.max(2, Math.floor(P.w / 230)); P.hall = tall < 700 ? 68 : 92;
+  P.room = Math.max(230, Math.floor((tall - 48 - P.hall) / 2)); P.cardH = Math.min(200, P.room - 128); P.h = 48 + P.room * 2 + P.hall; // 낮은 창에서는 세로로 스크롤한다
+}
+function planView(kinds) {
+  measure();
+  if (!DOCS.length) return emptyPlan(kinds);
+  // 한 줄에 들어가는 방 수(cols)의 두 배까지 그린다. 넘치면 최근에 쓴 방만 그리고 나머지는 이름만 한 방에 모은다
+  const every = rooms(), recent = (m) => DOCS.indexOf(m.docs[0]), byName = (a, b) => a.path.localeCompare(b.path);
+  const kept = every.length > P.cols * 2 ? [...every].sort((a, b) => recent(a) - recent(b)).slice(0, P.cols * 2 - 1) : every, rest = every.filter((m) => !kept.includes(m)).sort(byName);
+  const all = kept.sort(byName).map((m) => ({ ...m, size: 1 })); if (rest.length) all.push({ rest, docs: [], size: 1 });
+  // 이름순으로 앞 절반은 위, 뒤 절반은 아래. 한 줄은 도면 cols장 너비이고, 남는 너비는 문서가 많은 방이 받는다
+  const half = Math.ceil(all.length / 2), rows = [all.slice(0, half), all.slice(half)].filter((row) => row.length);
+  const load = rows.map((row) => { let sum = row.length; for (let m; sum < P.cols && (m = row.filter((x) => x.docs.length > x.size).sort((a, b) => b.docs.length - b.size - a.docs.length + a.size)[0]); sum++) m.size++; return sum; });
+  const y1 = P.y + P.room, y2 = y1 + P.hall, mid = (y1 + y2) / 2, bottom = y2 + P.room, right = P.x + P.w, wall = [], spot = new Map(); let html = "", arcs = "", lit = "";
+  rows.forEach((row, side) => {
+    const top = side === 0, edge = top ? y1 : y2, dir1 = top ? -1 : 1; let x = P.x, from = P.x;
+    row.forEach((m, i) => {
+      const w = (P.w * m.size) / load[side], door = x + w / 2 - P.door / 2, fits = Math.max(1, Math.floor((w - 12) / (P.card + 14))), shown = m.docs.slice(0, fits), gap = (w - shown.length * P.card) / (shown.length + 1);
+      if (i) wall.push(`M${x} ${top ? P.y : y2}V${top ? y1 : bottom}`);
+      wall.push(`M${from} ${edge}H${door}`); from = door + P.door;
+      arcs += `<path d="M${door} ${edge}v${dir1 * P.door}a${P.door} ${P.door} 0 0 ${top ? 1 : 0} ${P.door} ${-dir1 * P.door}"/>`;
+      if (m.rest) { html += `<div class="others" style="left:${x + 10}px;width:${w - 22}px;max-height:${P.room - 74}px;top:${y2 + 64}px"><b>다른 폴더 ${m.rest.length}개</b>${m.rest.map((o) => `<button data-reveal="${esc(o.path)}" title="${esc(o.path)}">${icon("folder")}<span>${esc(o.name)}</span><small>${o.docs.length}</small></button>`).join("")}</div>`; x += w; return; }
+      if (m.docs.includes(DOCS[0])) lit = `<rect x="${x}" y="${top ? P.y : y2}" width="${w}" height="${P.room}" fill="var(--paper)"/>`;
+      html += `<div class="room" style="left:${x + 14}px;max-width:${w - 24}px;top:${top ? P.y + 9 : bottom - 37}px"><b title="${esc(m.path)}">${esc(m.name)}</b>${m.docs.length > fits ? `<button class="more" data-reveal="${esc(m.path)}">외 ${m.docs.length - fits}개</button>` : ""}<button data-room="${esc(m.path)}" aria-label="${esc(m.name)}에 새로 만들기" title="여기에 새로 만들기">${icon("plus")}</button>${S.menu === "new" && S.where === m.path ? `<div class="menu roommenu" style="right:0;${top ? "top" : "bottom"}:30px">${kinds("data-new")}</div>` : ""}</div>`;
+      shown.forEach((d, k) => spot.set(d.path, { x: x + gap + k * (P.card + gap), y: top ? P.y + 44 : bottom - 44 - P.cardH, pin: top ? P.y + 44 + P.cardH : bottom - 44 - P.cardH, door: door + P.door / 2, edge, dir1, room: m.path }));
+      x += w;
+    });
+    wall.push(`M${from} ${edge}H${right}`);
+  });
+  // 실: 입구에서 오래된 문서부터 최근 문서까지. 문은 늘 곧게 지나고 그 사이는 느슨하게 휜다
+  const trail = DOCS.slice(0, 4).reverse().filter((d) => spot.has(d.path)).map((d) => spot.get(d.path)), n = trail.length;
+  const curve = (x0, y0, v0, x1, y1, v1, k) => `C${x0} ${y0 + v0 * k} ${x1} ${y1 - v1 * k} ${x1} ${y1}`; // v: 지날 때 위(-1)·아래(1) 방향
+  let pins = "", threads = "", now = null;
+  trail.forEach((t, i) => {
+    const x = t.x + P.card / 2, gate = (m) => m.door + (i - (n - 1) / 2) * 11, into = t.dir1, reach = Math.abs(t.edge - t.pin) / 2;
+    let d;
+    if (now?.room === t.room) d = `M${now.cx} ${now.pin}${curve(now.cx, now.pin, -into, x, t.pin, into, 72)}`;
+    else {
+      const g = gate(t);
+      if (now) { const o = gate(now); d = `M${now.cx} ${now.pin}${curve(now.cx, now.pin, -now.dir1, o, now.edge, -now.dir1, reach)}${curve(o, now.edge, -now.dir1, g, t.edge, into, now.edge === t.edge ? 78 : 58)}`; }
+      else d = `M0 ${mid}C${g * 0.6} ${mid} ${g} ${mid} ${g} ${t.edge}`;
+      d += curve(g, t.edge, into, x, t.pin, into, reach);
+    }
+    threads += `<path class="thread" pathLength="1" style="opacity:${0.25 + (0.75 * (i + 1)) / n};animation-delay:${i * 0.28}s" d="${d}"/>`;
+    pins += `<circle cx="${x}" cy="${t.pin}" r="5" fill="var(--thread)"/>`;
+    now = { ...t, cx: x };
+  });
+  const cards = DOCS.filter((d) => spot.has(d.path)).map((d) => { const t = spot.get(d.path), last = d === DOCS[0], q = S.q.trim().toLowerCase();
+    return `<button class="card ${last ? "last" : ""} ${q && !d.path.toLowerCase().includes(q) ? "dim" : ""}" data-doc="${esc(d.path)}" title="${esc(d.path)}" style="left:${t.x}px;top:${t.y}px;height:${P.cardH}px"><span>${BOXES[d.path] ? thumb(d.path) : icon(d.kind, `kind-${d.kind}`)}</span><b>${esc(base(d.path))}</b><small>${last ? "여기서 이어 하기" : d.when}</small></button>`; }).join("");
+  return `<div class="plan ${S.fresh ? "fresh" : ""}"><div class="sheet" style="height:${P.h}px"><svg aria-hidden="true">${lit}<g fill="none" stroke="var(--door)">${arcs}</g><path d="M${P.x} ${y1}V${P.y}H${right}V${bottom}H${P.x}V${y2}${wall.join("")}" fill="none" stroke="var(--wall)" stroke-width="5" stroke-linecap="square"/></svg>
+    <svg aria-hidden="true">${threads}</svg>${html}${cards}<svg aria-hidden="true">${pins}</svg></div></div>`;
+}
+// 문서가 없는 작업 폴더: 아직 짓지 않은 방 하나
+function emptyPlan(kinds) {
+  const b = P.y + 2 * P.room + P.hall, r2 = P.x + P.w, m = (P.y + b) / 2;
+  return `<div class="plan ${S.fresh ? "fresh" : ""}"><div class="sheet" style="height:${P.h}px"><svg aria-hidden="true"><path d="M${P.x} ${m - 46}V${P.y}H${r2}V${b}H${P.x}V${m + 46}" fill="none" stroke="var(--edge)" stroke-width="2" stroke-dasharray="10 8"/><path class="thread" pathLength="1" d="M0 ${m}C130 ${m} 150 ${m + 74} 220 ${m + 30}S250 ${m - 66} 318 ${m - 62}"/><circle cx="318" cy="${m - 62}" r="5" fill="var(--thread)"/></svg>
+    <div class="first" style="left:340px;width:${Math.min(560, P.w - 330)}px;top:${m - 82}px"><h2>첫 문서를 만드세요</h2><p>shop-platform 폴더에 아직 문서가 없습니다. 만든 문서는 이 폴더에 파일로 저장됩니다.</p><div>${kinds("data-new")}<button>${icon("sql")}SQL 파일 가져오기</button></div></div></div></div>`;
+}
+
+const allFolders = () => { const out = [""], walk = (n) => n.folders.forEach((f) => { out.push(f.path); walk(f); }); walk(tree()); return out; };
+function rowMenu(path) {
+  const d = DOCS.find((x) => x.path === path);
+  if (S.moving) return `<div class="menu rowmenu movelist"><p>${esc(base(path))}을(를) 옮길 폴더</p>${allFolders().filter((f) => f !== dir(path)).map((f) => `<button data-moveto="${esc(f)}">${icon("folder")}<span>${esc(f || "shop-platform")}</span></button>`).join("")}</div>`;
+  return `<div class="menu rowmenu">${d ? `<button>이름 바꾸기</button><button data-move>다른 폴더로 옮기기</button>` : ["erd", "board", "drawio"].map((k) => `<button data-new="${k}" data-in="${esc(path)}">${icon(k, `kind-${k}`)}${LABEL[k]} 만들기</button>`).join("")}<hr><button class="danger">휴지통으로 보내기</button></div>`;
+}
+const dots = (path, name) => { const on = S.menu === "row:" + path; return `<button class="d" data-menu="row:${esc(path)}" aria-expanded="${on}" aria-label="${esc(name)} 메뉴">${icon("dots")}</button>${on ? rowMenu(path) : ""}`; };
+
+function newView() {
+  const docRow = (d, depth, found) => `<div class="row ${d.path === S.active ? "on" : ""}"><button class="m" data-doc="${esc(d.path)}" title="${esc(d.path)}" style="padding-left:${8 + depth * 14 + (found ? 0 : 20)}px">${icon(d.kind, `kind-${d.kind}`)}<span>${esc(base(d.path))}</span>${found ? `<small>${esc(dir(d.path))}</small>` : ""}</button>${found ? "" : `${dots(d.path, base(d.path))}`}</div>`;
+  const rows = (n, depth) => n.folders.map((f) => {
+    let name = f.name; // 하위 폴더 하나뿐이면 한 줄로 묶는다
+    while (f.docs.length === 0 && f.folders.length === 1) { f = f.folders[0]; name += "/" + f.name; }
+    const open = S.open.has(f.path), c = count(f);
+    return `<div class="row"><button class="m" data-folder="${esc(f.path)}" title="${esc(f.path)}" aria-expanded="${open}" style="padding-left:${4 + depth * 14}px">${icon("chev", `tw ${open ? "open" : ""}`)}<span>${esc(name)}</span></button><span class="c">${c || ""}</span>${dots(f.path, name)}</div>${open ? rows(f, depth + 1) : ""}`;
+  }).join("") + n.docs.map((d) => docRow(d, depth)).join("");
+  const q = S.q.trim().toLowerCase(), hits = DOCS.filter((d) => d.path.toLowerCase().includes(q));
+  const list = q ? hits.map((d) => docRow(d, 0, true)).join("") || `<p class="none">"${esc(S.q)}"에 맞는 문서가 없습니다.</p>` : rows(tree(), 0);
+  const kinds = (attr) => ["erd", "board", "drawio"].map((k) => `<button ${attr}="${k}">${icon(k, `kind-${k}`)}${LABEL[k]}</button>`).join("");
+  const where = S.where ?? (S.active ? dir(S.active) : "");
+  const a = active();
+  const pane = () => a.kind === "erd" ? `<div class="erd">${code()}<div class="pic"><div class="bar"><button class="tool" title="자동 정렬" aria-label="자동 정렬">${icon("tidy")}<span>자동 정렬</span></button><span class="stat">테이블 4개, 관계 3개</span><span class="sp"></span><button class="tool" title="화이트보드로 복사" aria-label="화이트보드로 복사">${icon("board")}<span>화이트보드로 복사</span></button><button class="tool" title="마이그레이션" aria-label="마이그레이션">${icon("migrate")}<span>마이그레이션</span></button><button class="tool out" data-menu="out" aria-expanded="${S.menu === "out"}">${icon("out")}내보내기${icon("down")}</button>
+    ${S.menu === "out" ? `<div class="menu" style="right:8px;top:38px"><button>${icon("sql")}SQL 파일</button><label>SQL 방언<select><option>PostgreSQL</option><option>MySQL</option><option>SQL Server</option><option>Oracle</option></select></label><hr><button>${icon("image")}PNG 그림</button><button>${icon("image")}SVG 그림</button></div>` : ""}</div><div class="canvas">${diagram(true)}</div></div></div>` : `<div class="canvas">${flow()}</div>`;
+  return `${titlebar}<div class="body"><aside class="side"><div class="head"><button class="ws" data-menu="ws" aria-expanded="${S.menu === "ws"}"><span>shop-platform</span>${icon("down")}</button><button class="create" data-menu="new" aria-expanded="${S.menu === "new"}">${icon("plus")}새로 만들기</button></div>
+    ${S.menu === "ws" ? `<div class="menu" style="left:10px;top:42px"><button>${icon("folder")}다른 폴더 열기</button></div>` : ""}
+    ${S.menu === "new" && S.where === null ? `<div class="menu" style="left:40px;top:42px">${kinds("data-new")}<button>${icon("folder")}폴더</button><hr><button>${icon("sql")}SQL 파일 가져오기</button></div>` : ""}
+    ${S.naming ? `<form class="namer"><label>새 ${LABEL[S.naming]} 이름<input id="nm" autocomplete="off"></label><div>${where || "shop-platform"} 폴더에 만듭니다. Enter로 만들고 Esc로 닫습니다.</div></form>` : ""}
+    <label class="find">${icon("find")}<input id="q" value="${esc(S.q)}" placeholder="문서 찾기" aria-label="문서 찾기"></label><div class="list">${list}</div></aside>
+    <div class="main"><div class="tabs"><div class="tab ${a ? "" : "on"}"><button data-plan style="padding-right:6px">${icon("plan")}평면도</button></div>${S.tabs.map((p) => { const d = DOCS.find((x) => x.path === p); return `<div class="tab ${p === S.active ? "on" : ""}"><button data-doc="${esc(p)}">${icon(d.kind, `kind-${d.kind}`)}${esc(base(p))}</button><button class="x" data-close="${esc(p)}" aria-label="${esc(base(p))} 닫기">${icon("x")}</button></div>`; }).join("")}</div>${a ? pane() : planView(kinds)}</div></div>`;
+}
+
+const $ = (s) => document.querySelector(s);
+function fit() {
+  const both = S.mode === "both", room = innerWidth - 48 - (both ? 24 : 0), scale = Math.min(1, room / (both ? 2 : 1) / SIZE[S.size][0]), [w, h] = SIZE[S.size];
+  for (const m of ["old", "new"]) {
+    const s = $(`#s-${m}`); s.hidden = !both && S.mode !== m;
+    s.querySelector(".fit").style.cssText = `width:${w * scale}px;height:${h * scale}px`;
+    s.querySelector(".frame").style.cssText = `width:${w}px;height:${h}px;transform:scale(${scale})`;
+  }
+}
+// 목록에서 지금 줄의 단추만 Tab 순서에 넣는다
+function rove(cur) { for (const m of document.querySelectorAll(".new .list .m")) for (const b of m.parentElement.querySelectorAll(":scope > button")) b.tabIndex = m === cur ? 0 : -1; }
+function draw(focus) {
+  S.fresh = S.scene === "home" && S.seen !== "home"; S.seen = S.scene;
+  const top = [...document.querySelectorAll(".list")].map((l) => l.scrollTop);
+  $(".frame.old").innerHTML = oldView(); $(".frame.new").innerHTML = newView();
+  document.querySelectorAll(".list").forEach((l, i) => (l.scrollTop = top[i] ?? 0));
+  for (const id of ["scene", "set", "size", "theme", "mode"]) document.querySelectorAll(`#${id} button`).forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === S[id]));
+  $(".frame.new").classList.toggle("dark", S.theme === "dark");
+  $("#why").hidden = S.scene !== "home";
+  fit();
+  // 사이드바 목록은 Tab 한 번에 들어가고, 안에서는 방향키로 움직인다
+  const mains = [...document.querySelectorAll(".new .list .m")], key = (m) => m.dataset.doc ?? m.dataset.folder;
+  const cur = mains.find((m) => key(m) === S.cur) ?? mains.find((m) => m.dataset.doc === S.active) ?? mains[0];
+  rove(cur);
+  const pop = $(".new .rowmenu"); if (pop) { const l = pop.closest(".list"), row = pop.parentElement; if (row.offsetTop - l.scrollTop > l.clientHeight * 0.6) row.classList.add("up"); }
+  if (focus) { const e = $(focus); e?.focus(); e?.setSelectionRange?.(e.value.length, e.value.length); }
+}
+function openDoc(p) { if (!p) return; const d0 = DOCS.find((d) => d.path === p); DOCS.splice(DOCS.indexOf(d0), 1); DOCS.unshift(d0); d0.when = "방금 전"; S.active = p; if (!S.tabs.includes(p)) S.tabs.push(p); S.scene = "erd"; for (let d = dir(p); d; d = dir(d)) S.open.add(d); }
+function goHome() {
+  S.q = ""; S.where = null; S.active = null; S.tabs = []; S.scene = "home"; S.naming = null;
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) { if (S.menu && !e.target.closest(".menu")) { S.menu = null; S.moving = false; draw(); } return; }
+  const d = b.dataset, menu = S.menu; S.menu = null; S.moving = false; let focus;
+  if (b.parentElement.id === "mode") S.mode = d.v;
+  else if (b.parentElement.id === "size") S.size = d.v;
+  else if (b.parentElement.id === "theme") S.theme = d.v;
+  else if (b.parentElement.id === "scene") { if (d.v === "home") goHome(); else openDoc(DOCS.find((x) => x.kind === "erd")?.path); }
+  else if (b.parentElement.id === "set") { S.set = d.v; DOCS.splice(0, DOCS.length, ...{ normal: NORMAL, many: MANY, none: [] }[d.v].map(doc)); S.open = new Set(); S.seen = null; goHome(); }
+  else if (d.plan !== undefined) { S.active = null; S.scene = "home"; }
+  else if (d.reveal !== undefined) { for (const x of DOCS) if (x.path.startsWith(d.reveal + "/")) for (let q = dir(x.path); q; q = dir(q)) S.open.add(q); focus = `.new .list [data-doc^="${d.reveal}/"]`; }
+  else if (d.doc) openDoc(d.doc);
+  else if (d.close) { S.tabs = S.tabs.filter((p) => p !== d.close); if (S.active === d.close) S.active = S.tabs.at(-1) ?? null; if (!S.active) S.scene = "home"; }
+  else if (d.folder) { S.open.has(d.folder) ? S.open.delete(d.folder) : S.open.add(d.folder); focus = `[data-folder="${d.folder}"]`; }
+  else if (d.menu) { S.menu = menu === d.menu ? null : d.menu; S.where = null; focus = `[data-menu="${d.menu}"]`; }
+  else if (d.room !== undefined) { S.where = d.room; S.menu = "new"; focus = ".new .menu button"; }
+  else if (d.move !== undefined) { S.menu = menu; S.moving = true; focus = ".new .movelist button"; }
+  else if (d.moveto !== undefined) { const from = menu.slice(4), x = DOCS.find((y) => y.path === from), to = [d.moveto, base(from)].filter(Boolean).join("/");
+    if (!DOCS.some((y) => y.path === to)) { x.path = to; S.tabs = S.tabs.map((t) => (t === from ? to : t)); if (S.active === from) S.active = to; for (let q = d.moveto; q; q = dir(q)) S.open.add(q); }
+    focus = `.new .list [data-doc="${to}"]`; }
+  else if (d.new) { if (d.in !== undefined) S.where = d.in; S.naming = d.new; focus = "#nm"; }
+  draw(focus);
+});
+document.addEventListener("input", (e) => { const k = e.target.id; if (k === "q" && !e.isComposing) { S[k] = e.target.value; draw("#" + k); } });
+document.addEventListener("compositionend", (e) => { const k = e.target.id; if (k === "q") { S[k] = e.target.value; draw("#" + k); } });
+document.addEventListener("focusin", (e) => { const m = e.target.closest?.(".new .list .row")?.querySelector(".m"); if (m) { S.cur = m.dataset.doc ?? m.dataset.folder; rove(m); } });
+document.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  const t = e.target, step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (e.key === "Escape" && (S.menu || S.naming || S.q)) { // 연 곳으로 초점을 돌려준다
+    const back = S.menu && S.where !== null ? `.new [data-room="${S.where}"]` : S.menu ? `.new [data-menu="${S.menu}"]` : S.naming ? '.new [data-menu="new"]' : "#q";
+    S.menu = S.naming = S.where = null; S.moving = false; S.q = ""; return draw(back);
+  }
+  if (S.menu && step) { const it = [...document.querySelectorAll(".new .menu button")]; e.preventDefault(); return it[(it.indexOf(t) + step + it.length + (t.closest(".menu") || step > 0 ? 0 : 1)) % it.length]?.focus(); }
+  const mains = [...document.querySelectorAll(".new .list .m")], i = mains.indexOf(t);
+  if (t.id === "q" && mains.length && S.q) { if (step > 0) { e.preventDefault(); mains[0].focus(); } if (e.key === "Enter") mains.find((m) => m.dataset.doc)?.click(); return; }
+  if (i < 0) return;
+  if (step) { e.preventDefault(); const to = mains[i + step] ?? (step < 0 && S.q ? $("#q") : null); to?.focus(); }
+  const f = t.dataset.folder;
+  if (e.key === "ArrowRight" && f && !S.open.has(f)) t.click();
+  if (e.key === "ArrowLeft") { if (f && S.open.has(f)) t.click(); else { const own = f ?? t.dataset.doc, up = mains.filter((m) => m.dataset.folder && own.startsWith(m.dataset.folder + "/")).at(-1); up?.focus(); } }
+});
+document.addEventListener("submit", (e) => {
+  e.preventDefault(); const n = $("#nm").value.trim(); if (!n) return;
+  const p = [S.where ?? (S.active && dir(S.active)), n + EXT[S.naming]].filter(Boolean).join("/");
+  if (!DOCS.some((d) => d.path === p)) DOCS.push({ path: p, kind: S.naming, when: "방금 전" });
+  S.naming = S.where = null; openDoc(p); draw();
+});
+addEventListener("resize", fit);
+const h = new URLSearchParams(location.hash.slice(1)); if (h.get("mode")) S.mode = h.get("mode"); if (h.get("scene") === "erd") openDoc("db/shop.dbml");
+draw();
+</script>
+</body>
+</html>

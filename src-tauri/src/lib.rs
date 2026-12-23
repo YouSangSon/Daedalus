@@ -5,7 +5,9 @@ mod workspace;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+#[cfg(target_os = "macos")]
+use tauri::menu::PredefinedMenuItem;
+use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 /// 종료 요청 세대. 프런트엔드가 종료를 취소하면 세대가 바뀌어, 대기 중인 강제 종료가 무효가 된다.
@@ -45,8 +47,25 @@ fn cancel_quit(request: State<'_, QuitRequest>) {
 
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let quit = MenuItem::with_id(app, "quit", "Daedalus 종료", true, Some("CmdOrCtrl+Q"))?;
-    let app_menu = Submenu::with_items(app, "Daedalus", true, &[&quit])?;
+    // Windows의 WebView는 Ctrl+C/V를 스스로 처리한다. 메뉴로 두면 단축키를 가로챈다.
+    #[cfg(not(target_os = "macos"))]
+    return Menu::with_items(app, &[&Submenu::with_items(app, "Daedalus", true, &[&quit])?]);
+    // Mac 앱이면 있어야 할 ⌘H, ⌘M, ⌃⌘F도 기본 메뉴와 함께 사라지므로 넣는다. 나머지 단축키는 화면이 듣는다(src/app/shortcuts.ts).
+    #[cfg(target_os = "macos")]
+    let app_menu = Submenu::with_items(
+        app,
+        "Daedalus",
+        true,
+        &[
+            &PredefinedMenuItem::hide(app, Some("Daedalus 가리기"))?,
+            &PredefinedMenuItem::hide_others(app, Some("기타 가리기"))?,
+            &PredefinedMenuItem::show_all(app, Some("모두 보기"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
     // 기본 메뉴를 바꾸면 Edit 메뉴가 사라져 WebView에서 Cmd+C/V가 동작하지 않는다(DESIGN 8.3).
+    #[cfg(target_os = "macos")]
     let edit_menu = Submenu::with_items(
         app,
         "편집",
@@ -61,7 +80,18 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &PredefinedMenuItem::select_all(app, None)?,
         ],
     )?;
-    Menu::with_items(app, &[&app_menu, &edit_menu])
+    #[cfg(target_os = "macos")]
+    let window_menu = Submenu::with_items(
+        app,
+        "윈도우",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, Some("최소화"))?,
+            &PredefinedMenuItem::fullscreen(app, Some("전체 화면"))?,
+        ],
+    )?;
+    #[cfg(target_os = "macos")]
+    Menu::with_items(app, &[&app_menu, &edit_menu, &window_menu])
 }
 
 /// 앱 자체 페이지만 열어 둔다(DESIGN 11). 링크를 눌러도 외부 사이트로 넘어가지 않는다.
@@ -70,6 +100,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 fn is_app_url(url: &tauri::Url, dev: bool) -> bool {
     match url.scheme() {
         "tauri" => url.host_str() == Some("localhost"),
+        "http" if cfg!(windows) && url.host_str() == Some("tauri.localhost") => url.port().is_none(), // Windows의 앱 주소
         "http" => dev && url.host_str() == Some("localhost") && url.port() == Some(1420),
         _ => url.as_str() == "about:blank",
     }
@@ -135,12 +166,14 @@ mod tests {
     fn only_app_pages_are_allowed() {
         assert!(allowed("tauri://localhost/index.html"));
         assert!(allowed("about:blank"));
+        assert_eq!(allowed("http://tauri.localhost/index.html"), cfg!(windows));
         assert!(!allowed("http://localhost:1420/"), "배포 빌드는 devUrl을 막는다");
         assert!(is_app_url(&"http://localhost:1420/".parse().unwrap(), true));
         for outside in [
             "https://excalidraw.com/",
             "https://localhost/",
             "http://localhost:8080/",
+            "http://tauri.localhost:8080/",
             "tauri://example.com/",
             "file:///etc/hosts",
             "data:text/html,hi",

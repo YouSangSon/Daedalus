@@ -133,6 +133,20 @@ export function migrationSql(
     if (target) notes.set(target, `-- 이름을 바꾼 것이라면, 이 문과 7단계의 주석 처리된 지우기 대신 다음을 실행하세요: ${oneLine(sql)}`);
   }
 
+  // 짝을 못 찾은 표는 짐작하지 않고, 이름을 바꾼 것이면 데이터가 옮겨지지 않는다는 것만 알린다
+  const unpaired = (op: "dropTable" | "createTable", side: "from" | "to") =>
+    diff.changes.flatMap((c) =>
+      c.op === op && !diff.renames.some((h) => h.kind === "table" && h.table!.schema === c.table.id.schema && h[side] === c.table.id.name) ? [tableText(c.table.id)] : [],
+    );
+  const gone = unpaired("dropTable", "from");
+  const born = unpaired("createTable", "to");
+  if (gone.length > 0 && born.length > 0)
+    addWarning({
+      key: "rename:unpaired",
+      kind: "rename",
+      text: `사라진 표(${gone.join(", ")})와 새 표(${born.join(", ")})가 있습니다. 이름을 바꾼 표가 있다면 이 SQL은 데이터를 옮기지 않으니, 새로 만들기와 지우기 대신 RENAME으로 고쳐 쓰세요`,
+    });
+
   warnings.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
   const number = new Map(warnings.map((w, i) => [w.key, i + 1]));
   const out = [...head, ""];

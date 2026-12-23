@@ -524,11 +524,13 @@ version = "0.1.0"
 dependencies = [
  "objc2-foundation",
  "percent-encoding",
+ "same-file",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

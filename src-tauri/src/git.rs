@@ -4,11 +4,12 @@
 use crate::workspace::{open_root, resolve, WorkspaceState};
 use serde::Serialize;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use tauri::State;
 
 /// Finder에서 띄운 앱은 셸의 PATH를 받지 않는다. `/usr/bin/git`은 명령줄 도구가 없으면 설치 창을 띄우는 껍데기라 넣지 않는다.
+#[cfg(not(windows))]
 const GIT_PATHS: [&str; 4] = [
     "/opt/homebrew/bin/git",
     "/usr/local/bin/git",
@@ -35,8 +36,21 @@ pub enum GitLog {
     NoGit,
 }
 
-fn find_git() -> Option<&'static Path> {
-    GIT_PATHS.iter().map(Path::new).find(|p| p.is_file())
+#[cfg(not(windows))]
+fn git_paths() -> Vec<PathBuf> {
+    GIT_PATHS.iter().map(PathBuf::from).collect()
+}
+/// Git for Windows의 기본 설치 위치(전체 사용자, 현재 사용자). PATH는 작업 폴더의 git.exe를 부를 수 있어 쓰지 않는다.
+#[cfg(windows)]
+fn git_paths() -> Vec<PathBuf> {
+    [("ProgramFiles", r"Git\cmd\git.exe"), ("LOCALAPPDATA", r"Programs\Git\cmd\git.exe")]
+        .iter()
+        .filter_map(|(var, rest)| Some(PathBuf::from(std::env::var_os(var)?).join(rest)))
+        .collect()
+}
+
+fn find_git() -> Option<PathBuf> {
+    git_paths().into_iter().find(|p| p.is_file())
 }
 
 fn is_commit_hash(s: &str) -> bool {
@@ -53,6 +67,8 @@ fn check_dbml(root: &Path, rel: &str) -> Result<(), String> {
 // shortcut: 큰 저장소에서 git이 오래 걸려도 기다린다, 느리면 프로세스를 끊는 시간 제한을 더한다
 fn git(bin: &Path, root: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW: 검은 창이 깜박이지 않게
     cmd.arg("-C")
         .arg(root)
         .args(args)
@@ -75,6 +91,7 @@ fn failure(out: &Output) -> String {
 pub fn log_at(root: &Path, rel: &str) -> Result<GitLog, String> {
     check_dbml(root, rel)?;
     let Some(bin) = find_git() else { return Ok(GitLog::NoGit) };
+    let bin = bin.as_path();
     // `.git` 폴더 안에서는 성공하면서 false를 출력하므로 출력까지 본다.
     let inside = run(bin, root, &["rev-parse", "--is-inside-work-tree"])?;
     if !inside.status.success() || inside.stdout.trim_ascii() != b"true" {
@@ -107,7 +124,7 @@ pub fn file_at(root: &Path, commit: &str, rel: &str) -> Result<String, String> {
         return Err(format!("커밋 해시가 아닙니다: {commit}"));
     }
     check_dbml(root, rel)?;
-    let bin = find_git().ok_or("git을 찾지 못했습니다")?;
+    let bin = &find_git().ok_or("git을 찾지 못했습니다")?;
     // `./`로 시작하면 git이 -C 폴더 기준으로 푼다. 작업 폴더가 저장소의 하위 폴더여도 된다.
     let object = format!("{commit}:./{rel}");
     let mut child = git(bin, root, &["cat-file", "blob", &object])
@@ -149,7 +166,6 @@ pub async fn git_file(state: State<'_, WorkspaceState>, commit: String, path: St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn only_full_hex_hashes_are_commits() {
@@ -162,12 +178,13 @@ mod tests {
         assert_eq!(file_at(root, "HEAD", "a.dbml").unwrap_err(), "커밋 해시가 아닙니다: HEAD");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn git_is_never_the_usr_bin_shim() {
         assert!(!GIT_PATHS.contains(&"/usr/bin/git"));
         if let Some(found) = find_git() {
             assert_ne!(found, Path::new("/usr/bin/git"));
-            assert!(GIT_PATHS.iter().any(|p| Path::new(p) == found));
+            assert!(git_paths().contains(&found));
         }
     }
 
@@ -206,7 +223,7 @@ mod tests {
         let rel = "sub/주문.dbml";
         std::fs::create_dir_all(ws.join("sub")).unwrap();
         let sh = |args: &[&str], date: &str| {
-            let out = Command::new(bin)
+            let out = Command::new(&bin)
                 .arg("-C")
                 .arg(&repo.0)
                 .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])

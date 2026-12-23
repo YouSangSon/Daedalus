@@ -8,6 +8,8 @@ import {
 import "@xyflow/react/dist/style.css";
 import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/element/transform";
 import { api } from "../api";
+import { Icon } from "../app/icons";
+import { Menu, menuAt, type MenuAt } from "../app/Menu";
 import { boxOf, erdToBoard } from "../bridge/erdToBoard";
 import { renderErdImage, SQL_DIALECTS, type SqlDialect } from "./exportErd";
 import {
@@ -172,6 +174,7 @@ function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, ex
   const root = useRef<HTMLDivElement>(null);
   const [dialect, setDialect] = useState<SqlDialect>("postgres");
   const [exporting, setExporting] = useState(false);
+  const [exportMenu, setExportMenu] = useState<MenuAt | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
 
   async function runExport(task: () => Promise<string | null>, failure = "내보내지 못했습니다") {
@@ -211,10 +214,16 @@ function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, ex
   return (
     <div className="erd-diagram" ref={root}>
       <div className="erd-toolbar">
-        <button onClick={() => void arrange()} disabled={model.tables.length === 0}>
-          자동 정렬
+        <button className="tool" title="자동 정렬" aria-label="자동 정렬" onClick={() => void arrange()} disabled={model.tables.length === 0}>
+          <Icon name="tidy" />
+          <span>자동 정렬</span>
         </button>
-        {beforeArrange && <button onClick={undoArrange}>정렬 되돌리기</button>}
+        {beforeArrange && (
+          <button className="tool undo" title="정렬 되돌리기" aria-label="정렬 되돌리기" onClick={undoArrange}>
+            <Icon name="undo" />
+            <span>정렬 되돌리기</span>
+          </button>
+        )}
         {model.views.length > 0 && (
           <select value={view?.name ?? ""} onChange={(e) => chooseView(e.target.value || null)} aria-label="보기">
             <option value="">전체</option>
@@ -225,46 +234,70 @@ function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, ex
             ))}
           </select>
         )}
-        <span className="erd-stats">
-          테이블 {model.tables.length} · 관계 {model.refs.length}
-        </span>
-        {stale && <span className="erd-stale">오류가 있어 마지막으로 성공한 그림을 보여 줍니다</span>}
-        <span className="erd-export">
-          <select value={dialect} onChange={(e) => setDialect(e.target.value as SqlDialect)} aria-label="SQL 방언">
-            {SQL_DIALECTS.map((d) => (
-              <option key={d.value} value={d.value}>
-                {d.label}
-              </option>
-            ))}
-          </select>
+        {stale ? (
+          <span className="erd-stale" title="오류가 있어 마지막으로 성공한 그림을 보여 줍니다">
+            오류가 있어 마지막으로 성공한 그림을 보여 줍니다
+          </span>
+        ) : (
+          <span className="erd-stats">
+            테이블 {model.tables.length}개, 관계 {model.refs.length}개
+          </span>
+        )}
+        <button
+          className="tool"
+          title="화이트보드로 복사"
+          aria-label="화이트보드로 복사"
+          onClick={() => void runExport(() => copyToBoard(boardSkeleton()), "화이트보드로 복사하지 못했습니다")}
+          disabled={exporting || tableNodes.length === 0} // 보이는 테이블이 없으면 빈 보드만 생긴다
+        >
+          <Icon name="board" />
+          <span>화이트보드로 복사</span>
+        </button>
+        <button
+          className="tool"
+          aria-label="마이그레이션"
+          onClick={onMigrate ?? undefined}
+          disabled={stale || !onMigrate}
+          title={stale ? "DBML 오류를 고친 뒤 만들 수 있습니다" : !onMigrate ? "DBML 파일을 읽은 뒤 만들 수 있습니다" : "마이그레이션"}
+        >
+          <Icon name="migrate" />
+          <span>마이그레이션</span>
+        </button>
+        <button className="tool export" aria-haspopup="dialog" aria-expanded={exportMenu !== null} onClick={(e) => setExportMenu(menuAt(e.currentTarget))}>
+          <Icon name="export" />
+          내보내기
+          <Icon name="down" />
+        </button>
+      </div>
+      {exportMenu && (
+        <Menu at={exportMenu} align="right" role="dialog" label="내보내기" onClose={() => setExportMenu(null)}>
           <button
-            onClick={() => void runExport(() => exportSql(dialect))}
+            onClick={() => (setExportMenu(null), void runExport(() => exportSql(dialect)))}
             disabled={exporting || stale || model.tables.length === 0}
             title={stale ? "DBML 오류를 고친 뒤 내보낼 수 있습니다" : undefined}
           >
-            SQL 내보내기
+            <Icon name="sql" />
+            SQL 파일
           </button>
-          <button
-            onClick={onMigrate ?? undefined}
-            disabled={stale || !onMigrate}
-            title={stale ? "DBML 오류를 고친 뒤 만들 수 있습니다" : !onMigrate ? "DBML 파일을 읽은 뒤 만들 수 있습니다" : undefined}
-          >
-            마이그레이션
-          </button>
-          <button onClick={() => void runExport(() => exportImage("png"))} disabled={exporting || flow.nodes.length === 0}>
-            PNG
-          </button>
-          <button onClick={() => void runExport(() => exportImage("svg"))} disabled={exporting || flow.nodes.length === 0}>
-            SVG
-          </button>
-          <button
-            onClick={() => void runExport(() => copyToBoard(boardSkeleton()), "화이트보드로 복사하지 못했습니다")}
-            disabled={exporting || tableNodes.length === 0} // 보이는 테이블이 없으면 빈 보드만 생긴다
-          >
-            화이트보드로 복사
-          </button>
-        </span>
-      </div>
+          <label>
+            SQL 방언
+            <select value={dialect} onChange={(e) => setDialect(e.target.value as SqlDialect)}>
+              {SQL_DIALECTS.map((d) => (
+                <option key={d.value} value={d.value}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <hr />
+          {(["png", "svg"] as const).map((kind) => (
+            <button key={kind} onClick={() => (setExportMenu(null), void runExport(() => exportImage(kind)))} disabled={exporting || flow.nodes.length === 0}>
+              <Icon name="image" />
+              {kind.toUpperCase()} 그림
+            </button>
+          ))}
+        </Menu>
+      )}
       {note && (
         <p className={note.ok ? "erd-note" : "erd-note error"} role="status">
           {note.text}
@@ -286,7 +319,7 @@ function Diagram({ model, stale, initialLayout, onLayoutChange, name, source, ex
         minZoom={0.05}
         proOptions={{ hideAttribution: true }}
       >
-        <Background />
+        <Background color="var(--dot)" />
         <Controls showInteractive={false} />
       </ReactFlow>
       </NoteResizeEnd>

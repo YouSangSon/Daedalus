@@ -92,6 +92,23 @@ describe("자동 저장", () => {
     expect(disk.saves).toEqual(["ab"]);
   });
 
+  it("쓰던 글자가 있을 때 밖에서 파일이 바뀌면 말없이 다시 읽지 않고 충돌로 보여 준다", async () => {
+    const { disk, doc } = await opened("a");
+    doc.settle = async () => doc.schedule("쓰던 글자");
+    disk.editOutside("밖에서 고침");
+    await doc.checkDisk();
+    expect(doc.getState()).toMatchObject({ status: "open", problem: { kind: "conflict" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(disk.draft).toBe("쓰던 글자");
+  });
+
+  it("저장하기 전에 편집기가 쓰던 글자를 넘겨받는다", async () => {
+    const { disk, doc } = await opened("a");
+    doc.settle = async () => doc.schedule("쓰던 글자");
+    await doc.flush();
+    expect(disk.saves).toEqual(["쓰던 글자"]);
+  });
+
   it("flush는 기다리지 않고 바로 저장한다", async () => {
     const { disk, doc } = await opened("");
     doc.schedule("Table users {}");

@@ -1,0 +1,2 @@
+# Windows에서 받아도 셸 스크립트와 고정 예시의 줄바꿈이 바뀌지 않게 한다
+* text=auto eol=lf

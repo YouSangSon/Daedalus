@@ -1,11 +1,10 @@
 //! 저장하지 못한 입력의 복구본 (DESIGN 31.2). 앱 데이터 폴더의 `recovery/<문서의 절대 경로>`에 원문 그대로 둔다.
 //! 언제 쓰고 지울지는 프런트엔드의 DocController가 정한다. 여기서는 경로를 검사하고 파일만 다룬다.
 
-use crate::workspace::{current_root, resolve, write_atomic, WorkspaceState};
+use crate::workspace::{current_root, rel_text, resolve, write_atomic, WorkspaceState};
 use std::fs;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -19,9 +18,19 @@ pub struct Draft {
 }
 
 /// 작업 폴더의 복구본이 모이는 폴더. 절대 경로를 그대로 옮겨 다른 작업 폴더의 같은 이름과 섞이지 않게 한다.
-/// 앞의 `/`를 떼지 않으면 `join`이 `recovery`를 버리고 원본 경로를 돌려준다.
+/// 맨 앞의 `/`나 `C:\`를 그대로 붙이면 `recovery`가 버려지고 원본 경로가 된다. 드라이브·서버 이름은 폴더 이름으로 쓸 수 있게 인코딩한다.
 fn drafts_of(recovery: &Path, root: &Path) -> PathBuf {
-    recovery.join(root.strip_prefix("/").expect("작업 폴더는 절대 경로다"))
+    let mut dir = recovery.to_path_buf();
+    for c in root.components() {
+        match c {
+            Component::Prefix(p) => {
+                dir.push(percent_encoding::utf8_percent_encode(&p.as_os_str().to_string_lossy().to_uppercase(), percent_encoding::NON_ALPHANUMERIC).to_string())
+            }
+            Component::Normal(name) => dir.push(name),
+            _ => {}
+        }
+    }
+    dir
 }
 
 fn draft_path(recovery: &Path, root: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -30,10 +39,13 @@ fn draft_path(recovery: &Path, root: &Path, rel: &str) -> Result<PathBuf, String
 
 pub fn save_draft_at(recovery: &Path, root: &Path, rel: &str, text: &str) -> Result<(), String> {
     let path = draft_path(recovery, root, rel)?;
-    // 문서 내용이 그대로 들어가므로 사용자만 열 수 있게 한다. 새로 만드는 폴더에만 적용된다
+    // 문서 내용이 그대로 들어가므로 사용자만 열 수 있게 한다. 새로 만드는 폴더에만 적용된다. Windows의 앱 데이터 폴더는 이미 사용자 전용이다
     let dir = path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다");
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())?;
-    write_atomic(&path, text).map(|_| ()).map_err(|e| e.to_string())
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(dir).map_err(|e| e.to_string())?;
+    write_atomic(&path, text, || Ok(true)).map(|_| ()).map_err(|e| e.to_string())
 }
 
 pub fn read_draft_at(recovery: &Path, root: &Path, rel: &str) -> Result<Option<Draft>, String> {
@@ -66,9 +78,9 @@ pub fn list_drafts_at(recovery: &Path, root: &Path) -> Result<Vec<String>, Strin
                 continue;
             }
             let path = entry.path();
-            let rel = path.strip_prefix(base).expect("base 아래를 훑는다").to_string_lossy();
+            let rel = rel_text(path.strip_prefix(base).expect("base 아래를 훑는다"));
             if resolve(base, &rel).is_ok() {
-                out.push(rel.into_owned());
+                out.push(rel);
             }
         }
         Ok(())
@@ -111,7 +123,6 @@ pub async fn list_drafts(app: AppHandle, state: State<'_, WorkspaceState>) -> Re
 mod tests {
     use super::*;
     use crate::workspace::tests::temp_root;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn draft_round_trip_keeps_the_text_and_stays_private() {
@@ -126,7 +137,8 @@ mod tests {
         let draft = read_draft_at(&recovery, root, "a/b.dbml").unwrap().unwrap();
         assert_eq!(draft.text, "나중");
         assert!(draft.saved_at > 1_700_000_000_000);
-        assert_eq!(fs::metadata(&recovery).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&recovery).unwrap().permissions()) & 0o777, 0o700);
         fs::write(drafts_of(&recovery, root).join("a/.c.dbml.daedalus-tmp"), "").unwrap();
         assert_eq!(list_drafts_at(&recovery, root).unwrap(), vec!["a/b.dbml", "a/b.dbml.layout.json"]);
         clear_draft_at(&recovery, root, "a/b.dbml").unwrap();
@@ -141,6 +153,14 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("a.dbml")).unwrap(), "original");
         clear_draft_at(&recovery, &root, "a.dbml").unwrap();
         assert_eq!(fs::read_to_string(root.join("a.dbml")).unwrap(), "original");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drives_and_shares_stay_inside_recovery() {
+        let recovery = Path::new(r"C:\app\recovery");
+        assert_eq!(drafts_of(recovery, Path::new(r"d:\ws")), recovery.join("D%3A").join("ws"));
+        assert_eq!(drafts_of(recovery, Path::new(r"\\srv\share\ws")), recovery.join("%5C%5CSRV%5CSHARE").join("ws"));
     }
 
     #[test]

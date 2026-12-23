@@ -1,0 +1,52 @@
+import { expect, test } from "vitest";
+import { commandOf, isTrashKey, tabFor } from "./shortcuts";
+
+const press = (key: string, code: string, mods: Partial<Record<"ctrlKey" | "metaKey" | "shiftKey" | "altKey", boolean>> = {}) => ({
+  key, code, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods,
+});
+
+test("Mac은 ⌘, Windows는 Ctrl이고 서로 바꿔 듣지 않는다", () => {
+  const cmd = press("p", "KeyP", { metaKey: true });
+  const ctrl = press("p", "KeyP", { ctrlKey: true });
+  expect([commandOf(cmd, true), commandOf(ctrl, true)]).toEqual(["find", null]); // Mac의 Ctrl+P는 CodeMirror의 윗줄 이동이다
+  expect([commandOf(ctrl, false), commandOf(cmd, false)]).toEqual(["find", null]);
+});
+
+test("한글 입력 상태에서도 듣고, 자판 배열이 다르면 글자를 따른다", () => {
+  expect(commandOf(press("ㅔ", "KeyP", { metaKey: true }), true)).toBe("find");
+  expect(commandOf(press("Process", "KeyS", { ctrlKey: true }), false)).toBe("save");
+  expect(commandOf(press("w", "KeyZ", { ctrlKey: true }), false)).toBe("close"); // AZERTY
+  expect(commandOf(press("z", "KeyW", { ctrlKey: true }), false)).toBe(null);
+});
+
+test("Shift나 Alt가 섞인 키는 편집기에 남긴다", () => {
+  expect(commandOf(press("P", "KeyP", { metaKey: true, shiftKey: true }), true)).toBe(null);
+  expect(commandOf(press("n", "KeyN", { ctrlKey: true, altKey: true }), false)).toBe(null);
+  expect(commandOf(press("s", "KeyS"), true)).toBe(null);
+});
+
+test("Ctrl+Tab은 두 운영체제에서 같다", () => {
+  for (const mac of [true, false]) {
+    expect(commandOf(press("Tab", "Tab", { ctrlKey: true }), mac)).toBe("next");
+    expect(commandOf(press("Tab", "Tab", { ctrlKey: true, shiftKey: true }), mac)).toBe("previous");
+    expect(commandOf(press("Tab", "Tab"), mac)).toBe(null);
+  }
+});
+
+test("탭 이동은 평면도를 끼고 돌고, 9는 마지막 탭이다", () => {
+  const tabs = ["a", "b"];
+  expect([tabFor("next", tabs, null), tabFor("next", tabs, "b"), tabFor("previous", tabs, null)]).toEqual(["a", null, "b"]);
+  expect([tabFor("tab1", tabs, "a"), tabFor("tab3", tabs, null), tabFor("tab4", tabs, null), tabFor("tab9", tabs, null)]).toEqual([null, "b", undefined, "b"]);
+  expect(tabFor("save", tabs, null)).toBe(undefined);
+});
+
+test("숫자패드는 NumLock이 켜졌을 때만 탭을 옮긴다", () => {
+  expect(commandOf(press("1", "Numpad1", { ctrlKey: true }), false)).toBe("tab1");
+  expect(commandOf(press("End", "Numpad1", { ctrlKey: true }), false)).toBe(null);
+  expect(commandOf(press("&", "Digit1", { ctrlKey: true }), false)).toBe("tab1");
+});
+
+test("휴지통 키는 Mac에서 ⌘⌫, Windows에서 Delete다", () => {
+  expect([isTrashKey(press("Backspace", "Backspace", { metaKey: true }), true), isTrashKey(press("Backspace", "Backspace"), true)]).toEqual([true, false]);
+  expect([isTrashKey(press("Delete", "Delete"), false), isTrashKey(press("Delete", "Delete", { shiftKey: true }), false)]).toEqual([true, false]);
+});

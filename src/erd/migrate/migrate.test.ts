@@ -136,6 +136,28 @@ describe("RENAME 후보", () => {
       expect(live(sql)).not.toMatch(/RENAME|sp_rename/);
     }
   });
+
+  it("짝을 못 찾은 사라진 표와 새 표가 함께 있으면 데이터가 옮겨지지 않는다고 경고한다", () => {
+    const WARNING = "이 SQL은 데이터를 옮기지 않으니";
+    const users = "Table users {\n id int [pk]\n name varchar(50)\n}\n";
+    const members = "Table members {\n id int [pk]\n name varchar(50)\n email varchar(255)\n}\n";
+    const tags = "Table tags {\n id int [pk]\n}\n";
+    const labels = "Table labels {\n id int [pk]\n}\n";
+    const sql = (from: string, to: string, dialect: SqlDialect = "postgres") => {
+      const [before, after] = [snap(from), snap(to)];
+      return migrationSql(diffSchemas(before, after), { before, after }, dialect, header);
+    };
+    for (const dialect of DIALECTS) {
+      const out = sql(users, members, dialect);
+      expect(out).toContain("사라진 표(users)와 새 표(members)가 있습니다");
+      expect(live(out)).not.toContain(WARNING);
+    }
+    // 짝을 찾은 tags → labels는 이 경고에서 빠진다
+    expect(sql(users + tags, members + labels)).toContain("사라진 표(users)와 새 표(members)가 있습니다");
+    expect(sql(tags, labels)).not.toContain(WARNING);
+    expect(sql(users, users + tags)).not.toContain(WARNING);
+    expect(sql(users + tags, users)).not.toContain(WARNING);
+  });
 });
 
 describe("딸린 제약 넓히기", () => {

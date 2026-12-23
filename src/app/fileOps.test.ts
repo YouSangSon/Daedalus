@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { affectedTabs, buildTree, movedPath, nameProblem, renamedPath, type FolderNode } from "./fileOps";
+import { affectedTabs, buildTree, matches, sidebarRows, withParents, movedPath, nameProblem, renamedPath, type FolderNode } from "./fileOps";
 
 const outline = (node: FolderNode): unknown => ({
   [node.name || "/"]: [...node.folders.map(outline), ...node.docs.map((d) => d.path)],
@@ -45,4 +45,23 @@ describe("영향받는 탭", () => {
   it("문서는 그 탭만", () => expect(affectedTabs(tabs, "a.dbml", false)).toEqual(["a.dbml"]));
   it("폴더는 그 아래 탭 전부, 이름이 비슷한 다른 폴더는 빼고", () =>
     expect(affectedTabs(tabs, "shop", true)).toEqual(["shop/a.dbml", "shop/sub/b.excalidraw"]));
+});
+
+it("하위 폴더가 하나뿐인 폴더는 한 줄로 묶고, 접힌 폴더의 안은 내지 않는다", () => {
+  const docs = [{ path: "a/b/c/x.dbml", kind: "erd" as const }, { path: "s/one/y.dbml", kind: "erd" as const }, { path: "s/two/z.dbml", kind: "erd" as const }];
+  const tree = buildTree({ docs, folders: ["a/b/c", "s/one", "s/two"] });
+  const show = (open: string[]) => sidebarRows(tree, new Set(open)).map((r) => (r.type === "folder" ? `${r.depth} ${r.label} (${r.count}) → ${r.path}` : `${r.depth} ${r.doc.path}`));
+  expect(show([])).toEqual(["0 a/b/c (1) → a/b/c", "0 s (2) → s"]);
+  expect(show(["a/b/c", "s"])).toEqual(["0 a/b/c (1) → a/b/c", "1 a/b/c/x.dbml", "0 s (2) → s", "1 one (1) → s/one", "1 two (1) → s/two"]);
+});
+
+it("문서 찾기는 대소문자와 한글 자모 풀림을 가리지 않는다", () => {
+  expect(matches("문서/주문.dbml".normalize("NFD"), "주문")).toBe(true);
+  expect(matches("db/Shop.dbml", " shop ")).toBe(true);
+  expect(matches("db/Shop.dbml", "user")).toBe(false);
+});
+
+it("윗폴더를 차례로 낸다", () => {
+  expect(withParents("a/b/c")).toEqual(["a", "a/b", "a/b/c"]);
+  expect(withParents("")).toEqual([]);
 });

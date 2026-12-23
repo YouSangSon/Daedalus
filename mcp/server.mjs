@@ -1,0 +1,348 @@
+#!/usr/bin/env node
+// 코딩 에이전트용 MCP 서버 (DESIGN 32.2). 앱과 같은 파일을 다루며, 앱이 꺼져 있어도 된다.
+//   node mcp/server.mjs [작업 폴더]     폴더를 적지 않으면 에이전트가 실행한 폴더
+// 표준 입출력으로 한 줄에 JSON-RPC 메시지 하나씩 주고받는다. .ts를 바로 불러오므로 Node 22.18 이상이 필요하다.
+import { execFile } from "node:child_process";
+import { constants, promises as fs } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { parseBoard } from "../src/board/boardFile.ts";
+import { dbmlToSql, SQL_DIALECTS, SQL_SOURCES, sqlToDbml } from "../src/erd/exportErd.ts";
+import { parseLayout } from "../src/erd/layout.ts";
+import { buildMigration } from "../src/erd/migrate/index.ts";
+import { parseDbml } from "../src/erd/parse.ts";
+
+const LAYOUT = ".dbml.layout.json";
+const EXTENSIONS = [LAYOUT, ".dbml", ".excalidraw", ".drawio"];
+const MAX_DEPTH = 8; // 앱의 문서 목록과 같다
+const isWindows = process.platform === "win32";
+
+// ---- 파일. 경로와 저장 규칙은 src-tauri/src/workspace.rs와 같다 ----
+
+/** Windows가 다른 파일로 푸는 이름(`a:b`, 끝의 점·공백, CON 등). workspace.rs의 windows_name_ok와 맞춘다. */
+export const windowsNameOk = (name) =>
+  !/[<>:"|?*\\\p{Cc}]/u.test(name) && !/[. ]$/.test(name) && !/^(con|prn|aux|nul|(com|lpt)[1-9¹²³])\s*(\.|$)/i.test(name);
+
+/** 작업 폴더 안의 문서 경로만 받는다. 링크를 지나는 경로도 거부해 폴더 밖을 읽거나 쓰지 않는다. */
+async function resolveDoc(root, rel) {
+  const parts = rel.split("/");
+  const ok =
+    EXTENSIONS.some((ext) => rel.endsWith(ext)) &&
+    !/[\\\0]/.test(rel) &&
+    parts.every((p) => p !== "" && !p.startsWith(".") && p !== "node_modules" && (!isWindows || windowsNameOk(p)));
+  if (!ok) throw new Error(`허용하지 않는 경로입니다: ${rel}. 작업 폴더 기준의 ${EXTENSIONS.join(", ")} 파일만 다룹니다`);
+  let cur = root;
+  for (const part of parts) {
+    cur = join(cur, part);
+    const stat = await fs.lstat(cur).catch(orMissing);
+    if (stat?.isSymbolicLink()) throw new Error(`심볼릭 링크가 든 경로는 다루지 않습니다: ${rel}`);
+    if (!stat) break;
+  }
+  return join(root, ...parts);
+}
+
+const orMissing = (e) => {
+  if (e.code === "ENOENT") return null;
+  throw e;
+};
+const versionOf = (stat) => `${stat.mtimeNs}-${stat.size}`;
+const diskVersion = async (path) => {
+  const stat = await fs.stat(path, { bigint: true }).catch(orMissing);
+  return stat && versionOf(stat);
+};
+
+async function readDoc(root, rel) {
+  const path = await resolveDoc(root, rel);
+  // 읽는 도중 바뀌면 "새 버전 + 옛 내용"이 되어 다음 저장이 그 수정을 덮는다. 앞뒤 버전이 같을 때만 믿는다
+  for (let i = 0; i < 3; i++) {
+    const before = await diskVersion(path);
+    if (before === null) throw new Error(`파일이 없습니다: ${rel}`);
+    const bytes = await fs.readFile(path);
+    if ((await diskVersion(path)) !== before) continue;
+    try {
+      return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), version: before }; // BOM은 떼어 준다
+    } catch {
+      throw new Error(`UTF-8 텍스트 파일이 아닙니다: ${rel}`);
+    }
+  }
+  throw new Error(`파일이 계속 바뀌고 있어 읽지 못했습니다: ${rel}`);
+}
+
+/** 임시 파일에 쓴 뒤, 디스크가 기준 버전 그대로일 때만 바꿔 넣는다. 앱에서 고친 내용을 덮지 않는다. */
+async function saveDoc(root, rel, text, baseVersion) {
+  const path = await resolveDoc(root, rel);
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.daedalus-mcp-tmp`);
+  const check = async () => {
+    const current = await diskVersion(path);
+    if (current === baseVersion) return;
+    if (baseVersion === null) throw new Error(`이미 있는 파일입니다: ${rel}. 고치려면 read_document로 읽고 그 version을 base_version으로 주세요`);
+    throw new Error(`저장하지 않았습니다. ${rel}이(가) 읽은 뒤 ${current === null ? "지워졌습니다" : "바뀌었습니다"}. 다시 읽고 그 내용에 수정을 합쳐 주세요`);
+  };
+  await check();
+  const mode = await fs.stat(path).then((s) => s.mode, orMissing);
+  try {
+    const file = await fs.open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
+    try {
+      await file.writeFile(text);
+      if (mode !== null && !isWindows) await file.chmod(mode & 0o7777);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    const version = await diskVersion(tmp); // rename은 수정 시각을 바꾸지 않는다
+    await replace(tmp, path, check);
+    return version;
+  } catch (e) {
+    await fs.rm(tmp, { force: true });
+    throw e.code === "ENOENT" ? new Error(`${dirname(rel)} 폴더가 없습니다`) : e;
+  }
+}
+
+/** Windows에서는 백신 등이 파일을 잠깐 열고 있으면 rename이 거절된다. 짧게 다시 해 보고, 그 사이 바뀌었을 수 있어 매번 먼저 확인한다. */
+export async function replace(from, to, check, windows = isWindows) {
+  for (let tries = windows ? 5 : 0; ; tries--) {
+    await check();
+    // shortcut: 이 확인과 rename 사이에 앱이 저장하면 덮어쓴다, 실제로 겪으면 앱과 함께 쓰는 잠금 파일을 둔다
+    try {
+      return await fs.rename(from, to);
+    } catch (e) {
+      if (tries <= 0 || !["EPERM", "EACCES", "EBUSY"].includes(e.code)) throw e;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+}
+
+async function listDocs(root) {
+  const out = [];
+  const walk = async (dir, prefix, depth) => {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const rel = prefix + entry.name;
+      if (entry.isDirectory()) {
+        // 읽을 수 없는 폴더 하나 때문에 목록 전체를 잃지 않는다
+        if (depth < MAX_DEPTH) await walk(join(dir, entry.name), `${rel}/`, depth + 1).catch(() => {});
+      } else if (entry.isFile() && EXTENSIONS.some((ext) => ext !== LAYOUT && rel.endsWith(ext))) out.push(rel);
+    }
+  };
+  await walk(root, "", 0);
+  return out.sort();
+}
+
+/** 앱이 열 수 없는 내용이면 이유를 돌려준다. */
+export function problemOf(rel, text) {
+  if (rel.endsWith(LAYOUT)) return parseLayout(text) ? null : "위치 파일 형식이 아닙니다(version 1 또는 2인 JSON)";
+  if (rel.endsWith(".dbml")) {
+    const result = parseDbml(text);
+    return result.ok ? null : result.diagnostics.map((d) => `${d.from.line}:${d.from.column} ${d.message}`).join("\n");
+  }
+  if (rel.endsWith(".excalidraw")) return parseBoard(text) ? null : 'Excalidraw 파일이 아닙니다("type": "excalidraw"인 JSON)';
+  // shortcut: 맨 바깥 태그만 본다(Node에는 XML 파서가 없다), 깨진 XML은 앱이 열 때 거부한다
+  return /^\s*(<\?xml[^>]*\?>\s*)?(<!--[\s\S]*?-->\s*)*(<(mxfile|mxGraphModel)[\s/>]|$)/.test(text) ? null : "draw.io 그림이 아닙니다(<mxfile>이나 <mxGraphModel>로 시작하는 XML)";
+}
+
+// ---- 도구 ----
+
+async function readDbml(root, rel) {
+  if (!rel.endsWith(".dbml")) throw new Error(`.dbml 파일이 아닙니다: ${rel}`);
+  return (await readDoc(root, rel)).text;
+}
+
+/** Windows는 이름만 주면 작업 폴더의 git.exe를 먼저 찾는다. git.rs처럼 Git for Windows의 기본 설치 위치만 쓴다. */
+export async function gitPath(windows = isWindows, env = process.env) {
+  if (!windows) return "git";
+  for (const [base, rest] of [[env.ProgramFiles, "Git/cmd/git.exe"], [env.LOCALAPPDATA, "Programs/Git/cmd/git.exe"]]) {
+    if (base && (await fs.stat(join(base, rest)).catch(() => null))?.isFile()) return join(base, rest);
+  }
+  throw new Error("git을 찾지 못했습니다. Git for Windows를 기본 위치에 설치해 주세요");
+}
+
+/** 셸 없이, 읽기 명령만 부른다. 환경 변수는 git.rs와 같은 이유로 준다. */
+async function git(root, ...args) {
+  const bin = await gitPath();
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" };
+  const { stdout } = await promisify(execFile)(bin, ["-C", root, ...args], { env, maxBuffer: 10 * 1024 * 1024, windowsHide: true });
+  return stdout;
+}
+
+async function migrationBase(root, { path, base_commit, base_path }) {
+  if ((base_commit === undefined) === (base_path === undefined)) throw new Error("base_commit과 base_path 중 하나만 주세요");
+  if (base_path !== undefined) return { text: await readDbml(root, base_path), label: base_path };
+  if (!/^[\w][\w./~^@{}-]*$/.test(base_commit)) throw new Error(`커밋 이름이 아닙니다: ${base_commit}`);
+  await gitPath();
+  const hash = (await git(root, "rev-parse", "--verify", "--quiet", `${base_commit}^{commit}`).catch(() => "")).trim();
+  if (!hash) throw new Error(`커밋을 찾지 못했습니다: ${base_commit}`);
+  const text = await git(root, "cat-file", "blob", `${hash}:./${path}`).catch(() => {
+    throw new Error(`${base_commit}에는 ${path}가 없습니다`);
+  });
+  return { text: text.replace(/^\uFEFF/, ""), label: `Git 커밋 ${hash}` };
+}
+
+const string = (description, more) => ({ type: "string", description, ...more });
+const docPath = string("작업 폴더 기준 경로. `/`로 나눈다. 예: db/orders.dbml");
+const dialect = string("SQL 방언", { enum: SQL_DIALECTS.map((d) => d.value) });
+
+const TOOLS = {
+  list_documents: {
+    description: "작업 폴더의 Daedalus 문서(.dbml ERD, .excalidraw 화이트보드, .drawio 그림) 목록.",
+    properties: {},
+    readOnly: true,
+    run: async (root) => (await listDocs(root)).join("\n") || "문서가 없습니다",
+  },
+  read_document: {
+    description: "문서 내용과 version을 읽는다. 저장할 때 이 version을 base_version으로 준다. ERD의 테이블 위치는 <이름>.dbml.layout.json에 있다.",
+    properties: { path: docPath },
+    required: ["path"],
+    readOnly: true,
+    run: async (root, { path }) => {
+      const { text, version } = await readDoc(root, path);
+      return [`version: ${version}`, text];
+    },
+  },
+  save_document: {
+    description: "문서 전체를 저장한다. 문법 오류가 있거나, 읽은 뒤 앱 등에서 바뀐 파일이면 저장하지 않고 이유를 알려 준다. 새 파일이면 base_version을 뺀다.",
+    properties: { path: docPath, text: string("파일 전체 내용"), base_version: string("read_document나 지난 save_document가 준 version") },
+    required: ["path", "text"],
+    run: async (root, { path, text, base_version }) => {
+      const problem = problemOf(path, text);
+      if (problem) throw new Error(`저장하지 않았습니다. 내용에 문제가 있습니다.\n${problem}`);
+      return `저장했습니다\nversion: ${await saveDoc(root, path, text, base_version ?? null)}`;
+    },
+  },
+  check_document: {
+    description: "디스크에 있는 문서를 앱이 열 수 있는지 검사한다. DBML이면 문법 오류를 줄:칸과 함께 알려 준다. 파일을 직접 고친 뒤 쓴다.",
+    properties: { path: docPath },
+    required: ["path"],
+    readOnly: true,
+    run: async (root, { path }) => problemOf(path, (await readDoc(root, path)).text) ?? "문제가 없습니다",
+  },
+  export_sql: {
+    description: "DBML 문서를 테이블을 만드는 SQL(DDL)로 바꿔 돌려준다. 파일이나 데이터베이스는 바꾸지 않는다.",
+    properties: { path: docPath, dialect },
+    required: ["path", "dialect"],
+    readOnly: true,
+    run: async (root, args) => dbmlToSql(await readDbml(root, args.path), args.dialect),
+  },
+  import_sql: {
+    description: "SQL DDL을 DBML로 바꿔 돌려준다. 저장하지 않으므로, 남기려면 결과를 save_document로 저장한다.",
+    properties: { sql: string("CREATE TABLE 등이 든 SQL"), source: string("SQL 방언", { enum: SQL_SOURCES.map((d) => d.value) }) },
+    required: ["sql", "source"],
+    readOnly: true,
+    run: (_, { sql, source }) => sqlToDbml(sql, source),
+  },
+  migration_sql: {
+    description:
+      "기준 스키마에서 지금 DBML로 바꾸는 마이그레이션 SQL을 돌려준다. 실행하지 않는다. 데이터를 잃을 수 있는 문은 주석으로 나오므로, 주석을 풀지는 사용자에게 묻는다. 테이블 이름과 컬럼을 함께 바꾸면 이름 변경을 알아보지 못하고 새 테이블 만들기와 옛 테이블 지우기로 나온다. 그대로 쓰면 데이터가 옮겨지지 않으니 RENAME으로 고쳐 쓰고 사용자에게 알린다. base_commit과 base_path 중 하나만 준다.",
+    properties: { path: docPath, dialect, base_commit: string("기준 Git 커밋. 예: HEAD, main, 해시"), base_path: string("기준으로 쓸 다른 .dbml 경로") },
+    required: ["path", "dialect"],
+    readOnly: true,
+    run: async (root, args) => {
+      const current = await readDbml(root, args.path);
+      const base = await migrationBase(root, args);
+      return buildMigration(base.text, current, args.dialect, { source: args.path, base: base.label, createdAt: new Date().toISOString() });
+    },
+  },
+};
+
+const INSTRUCTIONS = `Daedalus 앱의 문서를 다룬다. 사용자가 앱에서 같은 파일을 열어 두었을 수 있다.
+- 고칠 때는 read_document → save_document 순서로 하고, 충돌이 나면 다시 읽어 합친다. 충돌을 피하려고 파일을 직접 덮어쓰지 않는다.
+- 앱은 창이 다시 포커스를 받을 때 바뀐 내용을 읽는다.
+- ERD에 테이블을 더하면 앱이 자리를 정한다. 테이블 이름을 바꾸면 <이름>.dbml.layout.json의 키(스키마.테이블)도 바꿔야 위치가 남는다.`;
+
+function checkArgs({ properties, required = [] }, args) {
+  if (typeof args !== "object" || args === null) throw new Error("arguments가 객체가 아닙니다");
+  for (const name of required) if (args[name] === undefined) throw new Error(`${name}이(가) 필요합니다`);
+  for (const [name, value] of Object.entries(args)) {
+    const schema = Object.hasOwn(properties, name) ? properties[name] : null;
+    if (!schema) throw new Error(`모르는 인자입니다: ${name}`);
+    if (typeof value !== "string") throw new Error(`${name}은(는) 문자열이어야 합니다`);
+    if (schema.enum && !schema.enum.includes(value)) throw new Error(`${name}은(는) ${schema.enum.join(", ")} 중 하나여야 합니다`);
+  }
+}
+
+export async function callTool(root, name, args = {}) {
+  const tool = TOOLS[name];
+  try {
+    checkArgs(tool, args);
+    const out = await tool.run(root, args);
+    return { content: [out].flat().map((text) => ({ type: "text", text })) };
+  } catch (e) {
+    return { content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true };
+  }
+}
+
+// ---- MCP ----
+
+const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/** 요청 하나의 답. 알림(id 없음)이면 null. */
+export async function handle(root, message) {
+  if (typeof message !== "object" || message === null || Array.isArray(message) || typeof message.method !== "string") {
+    return message?.id === undefined || "result" in message || "error" in message ? null : fail(message.id, -32600, "Invalid Request");
+  }
+  const { id, method, params } = message;
+  if (id === undefined) return null;
+  const reply = (result) => ({ jsonrpc: "2.0", id, result });
+  switch (method) {
+    case "initialize":
+      return reply({
+        protocolVersion: PROTOCOLS.includes(params?.protocolVersion) ? params.protocolVersion : PROTOCOLS[0],
+        capabilities: { tools: {} },
+        serverInfo: { name: "daedalus", version: "0.1.0" },
+        instructions: INSTRUCTIONS,
+      });
+    case "ping":
+      return reply({});
+    case "tools/list":
+      return reply({
+        tools: Object.entries(TOOLS).map(([name, { description, properties, required = [], readOnly = false }]) => ({
+          name,
+          description,
+          inputSchema: { type: "object", properties, required, additionalProperties: false },
+          annotations: { readOnlyHint: readOnly, openWorldHint: false },
+        })),
+      });
+    case "tools/call":
+      if (!Object.hasOwn(TOOLS, params?.name ?? "")) return fail(id, -32602, `Unknown tool: ${params?.name}`);
+      return reply(await callTool(root, params.name, params.arguments));
+    default:
+      return fail(id, -32601, `Method not found: ${method}`);
+  }
+}
+const fail = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
+
+/** `\n`에서만 나눈다. readline은 JSON 문자열 안에 그대로 올 수 있는 U+2028에서도 줄을 나눈다. */
+async function* messages(input) {
+  let rest = "";
+  for await (const chunk of input.setEncoding("utf8")) {
+    const lines = (rest + chunk).split("\n");
+    rest = lines.pop();
+    yield* lines;
+  }
+  yield rest;
+}
+
+async function main() {
+  const root = await fs.realpath(resolve(process.argv[2] ?? "."));
+  if (!(await fs.stat(root)).isDirectory()) throw new Error(`폴더가 아닙니다: ${root}`);
+  console.log = console.info = console.error; // 표준 출력에는 프로토콜 메시지만 쓴다
+  // 한 번에 하나씩 처리한다. 같은 문서의 저장끼리 엇갈리지 않는다
+  for await (const line of messages(process.stdin)) {
+    if (!line.trim()) continue;
+    let answer;
+    try {
+      answer = await handle(root, JSON.parse(line));
+    } catch {
+      answer = fail(null, -32700, "Parse error");
+    }
+    if (answer) process.stdout.write(`${JSON.stringify(answer)}\n`);
+  }
+}
+
+// 실행한 경로의 대소문자가 디스크와 달라도 같은 파일로 본다
+if (process.argv[1] && (await fs.realpath(fileURLToPath(import.meta.url))) === (await fs.realpath(process.argv[1]))) {
+  main().catch((e) => {
+    console.error(`daedalus MCP: ${e.message}`);
+    process.exit(1);
+  });
+}

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { blockReloadMenu } from "../app/contextMenu";
 import { DocNotOpen, DocProblem } from "../app/DocStatus";
+import { listenShortcuts } from "../app/shortcuts";
 import { useDocument, type DocController } from "../app/useDocument";
 import { drawioProblem, exportBytes } from "./drawioFile";
 
@@ -13,7 +14,24 @@ const EDITOR_URL =
 
 const UNREADABLE = "draw.io가 이 파일을 읽지 못했습니다. 원본을 지키려고 바뀐 내용을 저장하지 않습니다. 파일을 고치고 앱으로 돌아오면 다시 읽습니다.";
 
-type HandleError = (this: unknown, ...args: unknown[]) => unknown;
+type Method = (this: unknown, ...args: unknown[]) => unknown;
+let settles = 0; // 탭마다 뜬 draw.io의 표식이 섞이지 않게 함께 센다
+
+/** draw.io 내부 가운데 이 앱이 쓰는 것 */
+interface DrawioUi {
+  editor: {
+    graph: {
+      cellEditor: { editByTyping: boolean; getEditingCell(): unknown };
+      isEditing(): boolean;
+      startEditingAtCell(cell: unknown): void;
+      stopEditing(cancel: boolean): void;
+      clearSelection(): void;
+    };
+  };
+}
+interface DrawioGlobals {
+  EditorUi?: { prototype: { handleError?: Method; createLoadMessage?: Method } };
+}
 
 interface EditorMessage {
   event?: string;
@@ -52,6 +70,12 @@ function Diagram({ xml, doc, title, active }: { xml: string; doc: DocController;
     let loaded = false;
     let failed = false;
     let requested = false;
+    let opened: DrawioUi | null = null;
+    doc.stopped = false;
+    const stop = (reason: string) => {
+      doc.stopped = true;
+      setStopped(reason);
+    };
     function onMessage(e: MessageEvent) {
       const editor = frame.current?.contentWindow;
       // 탭마다 draw.io가 하나씩 떠 있으므로 이 탭의 iframe이 보낸 메시지만 받는다.
@@ -67,28 +91,35 @@ function Diagram({ xml, doc, title, active }: { xml: string; doc: DocController;
           // 두 번째 init은 iframe이 스스로 다시 로드됐다는 뜻이다(_self 링크 등). 처음 받은 xml을 다시 넣으면 그 뒤 저장이 낡은 내용으로 디스크를 덮는다.
           if (requested) {
             loaded = false;
-            setStopped("draw.io 편집기가 다시 시작되어 저장을 멈췄습니다. 탭을 닫았다가 다시 여세요.");
+            stop("draw.io 편집기가 다시 시작되어 저장을 멈췄습니다. 탭을 닫았다가 다시 여세요.");
             return;
           }
           // 같은 출처라 draw.io 내부에 닿는다. 고정한 버전(scripts/fetch-drawio.sh)의 이름이 바뀌면 열지 않는다.
-          const ui = (editor as unknown as { EditorUi?: { prototype: { handleError?: HandleError } } }).EditorUi?.prototype;
+          const ui = (editor as unknown as DrawioGlobals).EditorUi?.prototype;
           const original = ui?.handleError;
-          if (!ui || typeof original !== "function") {
-            setStopped("이 draw.io 버전에서는 읽기 실패를 알 수 없어 파일을 열지 않습니다.");
+          const createMessage = ui?.createLoadMessage;
+          if (!ui || typeof original !== "function" || typeof createMessage !== "function") {
+            stop("이 draw.io 버전에서는 읽기 실패나 쓰던 글자를 알 수 없어 파일을 열지 않습니다.");
             return;
           }
           requested = true;
           blockReloadMenu(editor as Window);
+          listenShortcuts(editor as Window);
           ui.handleError = function (...args) {
             failed = true;
             return original.apply(this, args);
+          };
+          // 앱으로 보낼 메시지(load, autosave)를 만들 때마다 불린다. 거기서 편집기를 받아 둔다
+          ui.createLoadMessage = function (...args) {
+            opened = this as DrawioUi;
+            return createMessage.apply(this, args);
           };
           editor.postMessage(JSON.stringify({ action: "load", xml, title, autosave: 1, exportProtocol: 1 }), location.origin);
           break;
         }
         case "load":
           loaded = !failed;
-          if (failed) setStopped(UNREADABLE);
+          if (failed) stop(UNREADABLE);
           break;
         case "autosave":
         case "save":
@@ -116,7 +147,48 @@ function Diagram({ xml, doc, title, active }: { xml: string; doc: DocController;
       }
     }
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    function finishTyping(graph: DrawioUi["editor"]["graph"]) {
+      const cell = graph.cellEditor.getEditingCell();
+      const before = document.activeElement;
+      failed = false;
+      graph.stopEditing(false);
+      if (failed) throw new Error("draw.io가 쓰던 글자를 마무리하지 못했습니다");
+      // draw.io는 글자를 마무리하면 도형을 고른 채 초점을 가져간다. 그때 친 글자는 도형의 글자를 통째로 바꾼다.
+      if (before === frame.current) {
+        // 여기서 쓰던 중이었다. 끝에서 이어 쓰게 한다. editByTyping이 없으면 draw.io가 나중에 전체를 선택한다
+        graph.cellEditor.editByTyping = true;
+        graph.startEditingAtCell(cell);
+        frame.current?.contentWindow?.getSelection()?.collapseToEnd();
+        return;
+      }
+      graph.clearSelection();
+      const giveBack = () => {
+        if (document.activeElement !== frame.current) return;
+        frame.current?.blur();
+        (before as HTMLElement | null)?.focus();
+      };
+      giveBack();
+      setTimeout(giveBack); // draw.io가 setTimeout(0)에서 한 번 더 가져간다
+    }
+    // draw.io는 도형의 글자를 다 쓴 뒤에야 autosave를 보낸다. 쓰는 중에 탭을 닫거나 앱을 끄면 그 글자가 사라진다.
+    doc.settle = async () => {
+      const graph = opened?.editor.graph;
+      if (graph?.isEditing()) finishTyping(graph);
+      // 같은 창으로 보낸 메시지는 순서대로 온다. 이것이 오면 앞서 보낸 autosave도 이미 받았다
+      const mark = `settle ${++settles}`;
+      await new Promise<void>((done) => {
+        window.addEventListener("message", function arrived(e) {
+          if (e.source !== window || e.data !== mark) return;
+          window.removeEventListener("message", arrived);
+          done();
+        });
+        window.postMessage(mark, location.origin);
+      });
+    };
+    return () => {
+      doc.settle = null;
+      window.removeEventListener("message", onMessage);
+    };
   }, [xml, problem, doc, title]);
 
   if (problem) {

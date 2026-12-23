@@ -1,7 +1,7 @@
 // DBML 텍스트 → ErdModel 또는 오류 목록. DBML 컴파일러를 아는 유일한 모듈이다 (DESIGN 7).
 // @dbml/core 대신 그 안의 DBML 컴파일러 @dbml/parse만 쓴다. @dbml/core는 SQL 파서(ANTLR) 때문에 Worker가 15.7MB가 된다(M2 측정).
 import { Compiler, DEFAULT_ENTRY, MemoryProjectLayout, type Column, type Database, type TablePartial } from "@dbml/parse";
-import { DEFAULT_SCHEMA, EMPTY_MODEL, type Cardinality, type ErdGroup, type ErdModel, type ErdNote, type ErdRef, type ErdTable, type ErdView } from "./model";
+import { DEFAULT_SCHEMA, EMPTY_MODEL, type Cardinality, type ErdGroup, type ErdModel, type ErdNote, type ErdRef, type ErdTable, type ErdView } from "./model.ts";
 
 export interface DbmlDiagnostic {
   from: { line: number; column: number }; // 1부터 센다

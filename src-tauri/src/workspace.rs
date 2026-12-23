@@ -51,12 +51,33 @@ const DOC_EXTENSIONS: [&str; 4] = [".dbml.layout.json", ".dbml", ".excalidraw", 
 const SKIP_DIRS: [&str; 1] = ["node_modules"];
 const MAX_DEPTH: usize = 8;
 
+/// 화면과 주고받는 경로는 어느 운영체제에서나 `/`로 나눈다.
+pub(crate) fn rel_text(rel: &Path) -> String {
+    let text = rel.to_string_lossy();
+    if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
+}
+
+/// Windows가 다른 파일로 푸는 이름을 거른다: `a:b`는 a의 숨은 스트림, 끝의 점·공백은 사라짐, CON 등은 장치.
+/// `\\`도 막아 같은 문서가 두 가지 경로로 열리지 않게 한다.
+fn windows_name_ok(rel: &str) -> bool {
+    !rel.chars().any(|c| c.is_control() || r#"<>:"|?*\"#.contains(c))
+        && rel.split('/').all(|name| {
+            let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+            let numbered = stem.strip_prefix("COM").or(stem.strip_prefix("LPT")).is_some_and(|n| n.chars().count() == 1 && "123456789¹²³".contains(n));
+            !name.ends_with(['.', ' ']) && !numbered && !["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        })
+}
+
+fn name_ok(rel: &str) -> bool {
+    !cfg!(windows) || windows_name_ok(rel)
+}
+
 pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let path = Path::new(rel);
     let only_normal = !rel.is_empty() && path.components().all(|c| matches!(c, Component::Normal(_)));
     let visible = path.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.'));
     let allowed_ext = DOC_EXTENSIONS.iter().any(|ext| rel.ends_with(ext));
-    if only_normal && visible && allowed_ext {
+    if only_normal && visible && allowed_ext && name_ok(rel) {
         Ok(root.join(path))
     } else {
         Err(format!("허용하지 않는 경로입니다: {rel}"))
@@ -110,13 +131,18 @@ pub fn save_doc_at(root: &Path, rel: &str, text: &str, base_version: Option<&str
     if current.as_deref() != base_version {
         return Ok(SaveResult::Conflict { disk_version: current });
     }
-    let version = write_atomic(&path, text).map_err(|e| e.to_string())?;
-    Ok(SaveResult::Saved { version })
+    // 쓰는 동안 다른 프로그램(MCP 서버 등)이 저장했을 수 있어 바꿔 넣기 직전에 다시 본다
+    let unchanged = || Ok(disk_version(&path)?.as_deref() == base_version);
+    Ok(match write_atomic(&path, text, unchanged).map_err(|e| e.to_string())? {
+        Some(version) => SaveResult::Saved { version },
+        None => SaveResult::Conflict { disk_version: disk_version(&path).map_err(|e| e.to_string())? },
+    })
 }
 
 /// 같은 폴더의 임시 파일에 쓰고 fsync한 뒤 rename한다. 쓰는 도중 죽어도 원본은 이전 내용 그대로다.
-/// 돌려주는 버전은 우리가 쓴 파일 핸들에서 읽는다. rename은 수정 시각을 바꾸지 않는다.
-pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<String> {
+/// 돌려주는 버전은 임시 파일을 닫은 뒤, rename하기 전에 읽는다. Windows는 핸들을 닫을 때 수정 시각을 확정하고, rename은 수정 시각을 바꾸지 않는다.
+/// `may_replace`는 rename 직전마다 부른다. false면 원본을 그대로 두고 None을 돌려준다.
+pub(crate) fn write_atomic(path: &Path, text: &str, may_replace: impl Fn() -> io::Result<bool>) -> io::Result<Option<String>> {
     let dir = path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다");
     let name = path.file_name().expect("resolve가 파일 이름을 확인했다").to_string_lossy();
     let tmp = dir.join(format!(".{name}.daedalus-tmp"));
@@ -129,26 +155,53 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<String> {
         }
         let mut file = fs::File::create_new(&tmp)?;
         file.write_all(text.as_bytes())?;
-        if let Some(permissions) = permissions {
-            file.set_permissions(permissions)?; // 기존 파일의 권한을 새 파일로 옮긴다
+        // 기존 파일의 권한을 새 파일로 옮긴다. Windows의 권한은 읽기 전용 표시뿐이라, 옮기면 임시 파일을 지우지도 못한다
+        if let Some(permissions) = permissions.filter(|_| cfg!(unix)) {
+            file.set_permissions(permissions)?;
         }
         file.sync_all()?;
-        let version = version_of(&file.metadata()?)?;
-        fs::rename(&tmp, path)?;
-        Ok(version)
+        drop(file);
+        let version = version_of(&fs::metadata(&tmp)?)?;
+        Ok(replace(&tmp, path, may_replace)?.then_some(version))
     })();
     match written {
+        Ok(None) => {
+            let _ = fs::remove_file(&tmp);
+            Ok(None)
+        }
         Ok(version) => {
             // rename이 끝난 뒤의 폴더 fsync 실패는 저장 실패로 돌려주지 않는다.
             // 실패로 돌려주면 디스크는 바뀌었는데 앱은 옛 버전을 들고 있어 다음 저장이 스스로와 충돌한다.
-            if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all()) {
-                eprintln!("폴더 fsync 실패(저장은 완료): {e}");
+            // Windows는 폴더를 파일처럼 열어 fsync할 수 없다.
+            if cfg!(unix) {
+                if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all()) {
+                    eprintln!("폴더 fsync 실패(저장은 완료): {e}");
+                }
             }
             Ok(version)
         }
         Err(e) => {
             let _ = fs::remove_file(&tmp);
             Err(e)
+        }
+    }
+}
+
+/// Windows에서는 백신이나 동기화 프로그램이 방금 쓴 파일을 잠깐 열고 있으면 rename이 거절된다. 짧게 다시 해 본다.
+/// 기다리는 사이 원본이 바뀔 수 있어 시도마다 `may_replace`를 먼저 부른다.
+fn replace(from: &Path, to: &Path, may_replace: impl Fn() -> io::Result<bool>) -> io::Result<bool> {
+    const SHARING_VIOLATION: i32 = 32;
+    let mut tries = if cfg!(windows) { 5 } else { 0 };
+    loop {
+        if !may_replace()? {
+            return Ok(false);
+        }
+        match fs::rename(from, to) {
+            Err(e) if tries > 0 && (e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION)) => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done.map(|()| true),
         }
     }
 }
@@ -187,7 +240,7 @@ pub fn list_docs_at(root: &Path, max_depth: usize) -> io::Result<Listing> {
             if file_type.is_symlink() {
                 continue;
             }
-            let rel = || entry.path().strip_prefix(root).expect("root 아래를 훑는다").to_string_lossy().into_owned();
+            let rel = || rel_text(entry.path().strip_prefix(root).expect("root 아래를 훑는다"));
             if file_type.is_dir() {
                 if depth < max_depth && !SKIP_DIRS.contains(&name.as_str()) {
                     // 읽을 수 없거나 훑는 사이 사라진 폴더 하나 때문에 목록 전체를 잃지 않는다
@@ -230,7 +283,7 @@ fn resolve_folder(root: &Path, rel: &str) -> Result<PathBuf, String> {
             }
             _ => false,
         });
-    if ok { Ok(root.join(path)) } else { Err(format!("허용하지 않는 폴더 경로입니다: {rel}")) }
+    if ok && name_ok(rel) { Ok(root.join(path)) } else { Err(format!("허용하지 않는 폴더 경로입니다: {rel}")) }
 }
 
 /// 문서 경로를 검사하고, 들어 있는 폴더도 폴더 규칙에 맞는지 본다.
@@ -266,19 +319,23 @@ fn existing(path: &Path) -> Result<Option<fs::Metadata>, String> {
     }
 }
 
-/// APFS는 대소문자와 한글 정규화(NFC/NFD)만 다른 이름을 같은 파일로 본다. 그런 이름 바꾸기는 대상이 "있음"이어도 허용한다.
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+/// APFS는 대소문자와 한글 정규화(NFC/NFD)만, NTFS는 대소문자만 다른 이름을 같은 파일로 본다. 그런 이름 바꾸기는 대상이 "있음"이어도 허용한다.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev() && a.ino() == b.ino()
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+#[cfg(windows)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    same_file::is_same_file(a, b).unwrap_or(false)
 }
 
 /// `target` 자리가 비어 있거나 `source`와 같은 파일이어야 한다.
-fn ensure_free(target: &Path, source: Option<&fs::Metadata>, shown: &str) -> Result<(), String> {
-    match (existing(target)?, source) {
-        (None, _) => Ok(()),
-        (Some(t), Some(s)) if same_file(&t, s) => Ok(()),
-        _ => Err(format!("{shown} 파일이 이미 있습니다")),
-    }
+fn ensure_free(target: &Path, source: &Path, shown: &str) -> Result<(), String> {
+    if existing(target)?.is_none() || same_file(target, source) { Ok(()) } else { Err(format!("{shown} 파일이 이미 있습니다")) }
 }
 
 pub fn create_folder_at(root: &Path, rel: &str) -> Result<(), String> {
@@ -310,20 +367,19 @@ pub fn move_doc_at(root: &Path, from: &str, to: &str) -> Result<(), String> {
     }
     reject_symlink_components(root, from)?;
     reject_symlink_components(root, to)?;
-    let src_meta = existing(&src)?.filter(|m| m.is_file()).ok_or_else(|| format!("옮길 문서가 없습니다: {from}"))?;
+    existing(&src)?.filter(|m| m.is_file()).ok_or_else(|| format!("옮길 문서가 없습니다: {from}"))?;
     if !dst.parent().is_some_and(Path::is_dir) {
         return Err(format!("{to}가 들어갈 폴더가 없습니다"));
     }
-    ensure_free(&dst, Some(&src_meta), to)?;
+    ensure_free(&dst, &src, to)?;
 
     // 함께 옮길 위치 파일. .dbml을 옮긴 뒤에는 실패해도 되돌릴 수 있는 일만 하도록 여기서 미리 정한다.
     let mut layout = None;
     if from.ends_with(".dbml") {
         let (src_layout, dst_layout) = (root.join(format!("{from}{LAYOUT}")), root.join(format!("{to}{LAYOUT}")));
-        let src_layout_meta = existing(&src_layout)?;
         // 지운 ERD의 위치 파일(사이드바에 보이지 않음)이 대상 자리에 남아 있으면, 새 ERD가 그 배치를 물려받지 않게 거부한다.
-        ensure_free(&dst_layout, src_layout_meta.as_ref(), &format!("{to}{LAYOUT}"))?;
-        layout = src_layout_meta.is_some().then_some((src_layout, dst_layout));
+        ensure_free(&dst_layout, &src_layout, &format!("{to}{LAYOUT}"))?;
+        layout = existing(&src_layout)?.is_some().then_some((src_layout, dst_layout));
     }
 
     fs::rename(&src, &dst).map_err(|e| e.to_string())?;
@@ -383,9 +439,27 @@ fn move_to_trash(path: &Path) -> Result<(), String> {
         .map_err(|e| e.localizedDescription().to_string())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
+    // 이 함수는 `/`를 받지 않는다. components로 다시 모으면 `\`로 바뀐다. 목록의 끝은 NUL 두 개다
+    let from: Vec<u16> = path.components().collect::<PathBuf>().as_os_str().encode_wide().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        // 휴지통이 없는 곳(네트워크 드라이브 등)에서는 영구 삭제가 되므로 Windows가 먼저 묻게 한다(WANTNUKEWARNING)
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING) as u16,
+        ..Default::default()
+    };
+    // SAFETY: from은 호출이 끝날 때까지 살아 있고, 나머지 포인터는 비어 있다
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code == 0 && op.fAnyOperationsAborted == 0 { Ok(()) } else { Err(format!("휴지통으로 보내지 못했습니다(코드 {code:#x})")) }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn move_to_trash(_: &Path) -> Result<(), String> {
-    Err("휴지통은 macOS에서만 지원합니다".into())
+    Err("휴지통은 macOS와 Windows에서만 지원합니다".into())
 }
 
 /// 문서(ERD는 위치 파일까지) 또는 폴더를 휴지통으로 보낸다. 무엇인지는 디스크가 정한다.
@@ -557,6 +631,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn windows_rejects_names_that_mean_another_file() {
+        for bad in ["a:b.dbml", "sub\\a.dbml", "a?.dbml", "dir./a.dbml", "dir /a.dbml", "con.dbml", "sub/NUL.dbml", "Com1.x.dbml", "LPT²", "a\n.dbml"] {
+            assert!(!windows_name_ok(bad), "거부해야 함: {bad:?}");
+        }
+        for good in ["주문.dbml", "sub/a b.dbml", "console.dbml", "com.dbml", "com10.dbml", "a.dbml.layout.json"] {
+            assert!(windows_name_ok(good), "허용해야 함: {good:?}");
+        }
+    }
+
+    #[test]
     fn create_then_update_with_matching_version() {
         let root = temp_root();
         let v1 = saved_version(save_doc_at(&root, "a.dbml", "Table a {}", None).unwrap());
@@ -604,6 +688,17 @@ pub(crate) mod tests {
         fs::remove_file(root.join("a.dbml")).unwrap();
         assert_eq!(save_doc_at(&root, "a.dbml", "y", Some(&v1)).unwrap(), SaveResult::Conflict { disk_version: None });
         assert!(!root.join("a.dbml").exists());
+    }
+
+    #[test]
+    fn a_change_made_while_writing_is_not_overwritten() {
+        let root = temp_root();
+        let path = root.join("a.dbml");
+        fs::write(&path, "old").unwrap();
+        let other_program_saves = || fs::write(&path, "theirs").map(|()| false);
+        assert_eq!(write_atomic(&path, "mine", other_program_saves).unwrap(), None);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        assert_eq!(names(&root), vec!["a.dbml"]);
     }
 
     #[test]
@@ -814,6 +909,7 @@ pub(crate) mod tests {
         assert_eq!(names(&root), vec!["orders.dbml", "orders.dbml.layout.json"]);
     }
 
+    #[cfg(target_os = "macos")] // NTFS는 두 이름을 다른 파일로 본다
     #[test]
     fn normalization_only_rename_of_an_erd_with_layout() {
         let root = temp_root();

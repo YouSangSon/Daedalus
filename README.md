@@ -1,6 +1,6 @@
 # Daedalus
 
-인터넷 없이 내 Mac에서 쓰는 1인용 앱입니다. DBML로 ERD를 그리고, Excalidraw 화이트보드와 draw.io 그림을 편집합니다. 모든 내용은 고른 작업 폴더에 일반 파일로 저장합니다. 설계와 결과는 [DESIGN.md](DESIGN.md)에 있습니다.
+인터넷 없이 내 컴퓨터에서 쓰는 1인용 앱입니다. DBML로 ERD를 그리고, Excalidraw 화이트보드와 draw.io 그림을 편집합니다. 모든 내용은 고른 작업 폴더에 일반 파일로 저장합니다. 설계와 결과는 [DESIGN.md](DESIGN.md)에 있습니다.
 
 ```bash
 pnpm install                                   # 처음 한 번
@@ -12,3 +12,40 @@ pnpm tauri build --bundles app                 # 배포 빌드
 
 첫 실행이나 빌드 때 draw.io 편집기를 받으므로 그때만 네트워크가 필요합니다.
 설치는 앱을 끈 뒤 `src-tauri/target/release/bundle/macos/Daedalus.app`을 `/Applications`로 복사합니다.
+
+## 단축키
+
+Mac은 ⌘, Windows는 Ctrl을 씁니다. 앱에서는 왼쪽 위 폴더 이름을 눌러 "단축키 보기"로 볼 수 있습니다.
+
+| 동작 | Mac | Windows |
+| --- | --- | --- |
+| 새로 만들기 / 문서 찾기 | ⌘N / ⌘P | Ctrl+N / Ctrl+P |
+| 지금 저장 / 탭 닫기 | ⌘S / ⌘W | Ctrl+S / Ctrl+W |
+| 다음 탭 / 이전 탭 | ⌃Tab / ⌃⇧Tab | Ctrl+Tab / Ctrl+Shift+Tab |
+| 평면도 / 순서대로 / 마지막 탭 | ⌘1 / ⌘2~⌘8 / ⌘9 | Ctrl+1 / Ctrl+2~8 / Ctrl+9 |
+| 목록에서 이름 바꾸기 / 휴지통 | F2 / ⌘⌫ | F2 / Delete |
+
+## Windows에서 빌드하기
+
+GitHub의 Actions 탭에서 `windows`를 실행하면 테스트를 돌리고 설치 파일을 만듭니다. 만든 파일은 실행 결과의 `installer`에 있습니다. 아래는 Windows PC에서 직접 만드는 방법입니다.
+
+아직 Windows에서 빌드하거나 실행해 보지 않았습니다. 남은 확인은 [DESIGN.md 32.1](DESIGN.md#321-windows-지원)에 있습니다.
+
+Node 22.18 이상, pnpm, Rust(MSVC), Visual Studio Build Tools의 "C++를 사용한 데스크톱 개발", Git for Windows가 필요합니다. `sh`와 `unzip`을 쓰므로 Git Bash에서 실행합니다.
+
+```bash
+pnpm install
+cargo test --manifest-path src-tauri/Cargo.toml
+pnpm test
+pnpm tauri build --bundles nsis                # src-tauri/target/release/bundle/nsis에 설치 파일이 생긴다
+```
+
+## 코딩 에이전트에서 쓰기 (MCP)
+
+`mcp/server.mjs`는 코딩 에이전트가 문서를 읽고 고치고 SQL을 만들게 해 주는 MCP 서버입니다. 앱이 꺼져 있어도 됩니다. Node 22.18 이상과 `pnpm install`을 마친 이 저장소가 필요합니다.
+
+```bash
+claude mcp add --scope user daedalus -- node /절대/경로/Daedalus/mcp/server.mjs
+```
+
+에이전트를 실행한 폴더가 작업 폴더입니다. 다른 폴더를 쓰려면 명령 끝에 그 경로를 적습니다. 도구 목록과 저장 규칙은 [DESIGN.md 32.2](DESIGN.md#322-mcp-서버)에 있습니다.

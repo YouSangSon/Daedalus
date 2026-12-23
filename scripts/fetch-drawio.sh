@@ -10,7 +10,8 @@ DEST=public/drawio
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 curl -fsSL -o "$TMP/draw.war" "https://github.com/jgraph/drawio/releases/download/v$VERSION/draw.war"
-echo "$SHA256  $TMP/draw.war" | shasum -a 256 -c - >/dev/null
+if command -v sha256sum >/dev/null; then SUM=sha256sum; else SUM="shasum -a 256"; fi # Git Bash에는 앞의 것만 있을 수 있다
+echo "$SHA256  $TMP/draw.war" | $SUM -c - >/dev/null
 
 rm -rf "$DEST"
 # 오프라인 embed 모드에서 쓰지 않는 것은 뺀다: 서버 설정, 템플릿, 수식, 플러그인, 개발용 소스, 뷰어,

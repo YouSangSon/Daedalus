@@ -1,5 +1,6 @@
 // 작업 폴더, 사이드바, 탭, 종료 경로 (DESIGN 4.3·8.2·8.3).
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type DocKind, type Workspace } from "../api";
@@ -7,11 +8,15 @@ import { boardText } from "../board/boardFile";
 import { relinkBoards } from "../board/syncBoard";
 import { sqlToDbml, type SqlSource } from "../erd/exportErd";
 import { DocumentPane } from "./DocumentPane";
+import { FloorPlan } from "./FloorPlan";
+import type { NewItem } from "./NewItemForm";
+import { byRecency, renameRecent, touch, useRecentDocs } from "./recentDocs";
+import { onCommand, tabFor } from "./shortcuts";
 import { Sidebar } from "./Sidebar";
 import { Tabs } from "./Tabs";
 import { addDoc, addFolder, docList, moveItem, removeItem, type Edit } from "./docList";
 import { affectedTabs } from "./fileOps";
-import { checkAllDocs, flushAll, flushTab, freezeTabs, isTabUnsaved, thawTabs, unsavedTabs } from "./useDocument";
+import { checkAllDocs, flushAll, flushTab, freezeTabs, isTabStopped, isTabUnsaved, thawTabs, unsavedTabs } from "./useDocument";
 
 const NEW_DOC: Record<DocKind, { ext: string; text: string }> = {
   erd: { ext: ".dbml", text: "" },
@@ -33,11 +38,18 @@ export default function App() {
   const [workspace, setWorkspace] = useState<Workspace | null | undefined>(undefined); // undefined: 복원 중
   const list = useSyncExternalStore(docList.subscribe, docList.getState);
   const [tabs, setTabs] = useState<string[]>([]);
-  const [active, setActive] = useState<string | null>(null);
+  const [active, setActive] = useState<string | null>(null); // null: 평면도
+  const [recent, editRecent] = useRecentDocs(workspace?.root ?? null);
+  const [query, setQuery] = useState(""); // 문서 찾기. 사이드바 목록과 평면도가 함께 쓴다
+  const [newItem, setNewItem] = useState<(NewItem & { id: number }) | null>(null);
+  const askNew = (item: NewItem | null) => setNewItem(item && { ...item, id: performance.now() }); // 같은 것을 다시 골라도 이름 칸을 새로 띄운다
+  const [reveal, setReveal] = useState<{ folder: string } | null>(null);
+  const [diskTick, setDiskTick] = useState(0); // 파일이 바뀌었을 수 있을 때 올린다. 평면도의 미리보기가 다시 읽는다
   const latestTabs = useRef(tabs); // 목록을 기다린 뒤에도 지금 열린 탭을 본다
   latestTabs.current = tabs;
   const relinkingFrom = useRef<string | null>(null); // 보드 연결을 고치는 중인 ERD의 옛 경로
   const relocating = useRef(false);
+  const focusPanel = useRef(false); // 단축키로 탭을 옮기면 바로 쓸 수 있게 그 편집기에 초점을 준다
   const [notice, setNotice] = useState<string | null>(null);
 
   const report = useCallback((e: unknown) => setNotice(String(e)), []);
@@ -64,13 +76,18 @@ export default function App() {
 
   /** 열린 문서를 모두 저장한다. 충돌 등으로 남은 내용이 있으면 그 탭을 보여 주고 false. */
   const saveAll = useCallback(async () => {
-    await flushAll();
+    try {
+      await flushAll();
+    } catch (e) {
+      report(e);
+      return false;
+    }
     const unsaved = unsavedTabs();
     if (unsaved.length === 0) return true;
     setActive(unsaved[0]);
     setNotice("저장하지 못한 문서가 있습니다. 그 문서의 배너에서 먼저 정리해 주세요.");
     return false;
-  }, []);
+  }, [report]);
 
   useEffect(() => {
     api.restoreWorkspace().then((restored) => {
@@ -104,6 +121,7 @@ export default function App() {
       if (!focused) return;
       docList.refresh();
       checkAllDocs();
+      setDiskTick((n) => n + 1);
     });
     return () => void focusing.then((u) => u());
   }, [workspace]);
@@ -116,6 +134,8 @@ export default function App() {
     const picked = await api.pickWorkspace().catch((e) => (report(e), null));
     if (!picked) return;
     setWorkspace(picked);
+    setQuery("");
+    setNewItem(null);
     setNotice(null);
     docList.open();
     void openDrafts();
@@ -126,12 +146,23 @@ export default function App() {
     setActive(path);
   }
 
-  async function closeTab(path: string) {
-    await flushTab(path);
+  function selectTab(path: string | null) {
+    // 초점이 먼저 옮겨 가야 한다. draw.io에 남아 있으면 떠난 탭에서 글자 편집을 다시 연다
+    flushSync(() => setActive(path));
+    if (path === null) void flushAll().then(() => setDiskTick((n) => n + 1), report); // 방금 고친 것도 미리보기에 나오게
+  }
+
+  async function closeTab(path: string, byKey = false) {
+    try {
+      await flushTab(path);
+    } catch (e) {
+      return report(e);
+    }
     if (isTabUnsaved(path)) {
       setActive(path); // 배너가 보이는 탭에 머문다
       return;
     }
+    focusPanel.current = byKey;
     setTabs((open) => open.filter((p) => p !== path));
   }
 
@@ -230,6 +261,7 @@ export default function App() {
     }, () => {
       setTabs((open) => open.map((p) => (p === from ? to : p)));
       setActive((a) => (a === from ? to : a));
+      editRecent((r) => renameRecent(r, from, to));
     });
     if (moved && from.endsWith(".dbml") && workspace) void relinkMovedErd(from, to, workspace.root);
     return moved;
@@ -282,16 +314,58 @@ export default function App() {
     return createDoc("erd", name, dbml);
   }
 
-  // 닫힌 탭을 가리키면 마지막 탭을 보여 준다.
-  const shown = active !== null && tabs.includes(active) ? active : (tabs[tabs.length - 1] ?? null);
+  // 닫힌 탭을 가리키면 마지막 탭을, 남은 탭이 없으면 평면도를 보여 준다.
+  const shown = active === null || tabs.includes(active) ? active : (tabs[tabs.length - 1] ?? null);
+  // shown이 아니라 active를 적는다. 탭을 닫아 저절로 보인 문서는 연 것이 아니다
+  useEffect(() => {
+    if (active !== null) editRecent((r) => touch(r, active, Date.now()));
+  }, [active, editRecent]);
+  useEffect(() => {
+    if (!focusPanel.current) return;
+    focusPanel.current = false;
+    const tab = document.querySelector<HTMLElement>(".tab.active .tab-title");
+    tab?.focus();
+    if (shown === null) return;
+    // 화이트보드는 보일 때 새로 띄워 늦게 나타난다. 2초까지 기다리고, 그 사이 다른 곳을 눌렀으면 뺏지 않는다
+    let tries = 0;
+    const timer = setInterval(() => {
+      const editor = document.querySelector<HTMLElement>(".tab-panel:not([hidden]) :is(.cm-content, .drawio-frame, .excalidraw)");
+      if (document.activeElement === tab) editor?.focus();
+      if (editor || ++tries === 40) clearInterval(timer);
+    }, 50);
+    return () => clearInterval(timer);
+  }, [shown]);
+
+  // 새로 만들기와 문서 찾기는 사이드바가 듣는다
+  useEffect(() =>
+    onCommand((command) => {
+      if (!workspace) return;
+      if (command === "save") {
+        return void saveAll().then((saved) => {
+          // 저장을 멈춘 편집기는 이유를 이미 보여 주고 있다
+          if (saved && !(shown !== null && isTabStopped(shown))) setNotice("저장했습니다. 고친 내용은 자동으로도 저장됩니다.");
+        });
+      }
+      if (command === "close") return void (shown !== null && closeTab(shown, true));
+      const to = tabFor(command, tabs, shown);
+      if (to === undefined || to === shown) return;
+      focusPanel.current = true;
+      selectTab(to);
+    }),
+  );
+  const docs = useMemo(() => byRecency(list.listing.docs, recent), [list.listing.docs, recent]);
+
+  const pickSql = () => api.importSqlFile().catch((e) => (report(e), null));
 
   if (workspace === undefined) return null;
   if (workspace === null) {
     return (
       <main className="welcome">
         <h1>Daedalus</h1>
-        <p>ERD와 화이트보드 파일을 둘 작업 폴더를 열어 주세요.</p>
-        <button onClick={() => void openFolder()}>폴더 열기</button>
+        <p>ERD, 화이트보드, draw.io 파일을 둘 작업 폴더를 열어 주세요.</p>
+        <button className="primary" onClick={() => void openFolder()}>
+          폴더 열기
+        </button>
         {notice && <p className="notice">{notice}</p>}
       </main>
     );
@@ -304,11 +378,17 @@ export default function App() {
         workspace={workspace}
         listing={list.listing}
         reading={list.loading && !list.complete}
+        docs={docs}
         active={shown}
+        query={query}
+        onQuery={setQuery}
+        newItem={newItem}
+        onNewItem={askNew}
+        reveal={reveal}
         onOpenFolder={() => void openFolder()}
         onOpen={openDoc}
         onCreate={createDoc}
-        onPickSql={() => api.importSqlFile().catch((e) => (report(e), null))}
+        onPickSql={pickSql}
         onImportSql={importSql}
         onCreateFolder={createFolder}
         onMove={moveDoc}
@@ -324,14 +404,32 @@ export default function App() {
             </button>
           </div>
         )}
-        <Tabs tabs={tabs} active={shown} onSelect={setActive} onClose={(path) => void closeTab(path)} />
+        <Tabs tabs={tabs} active={shown} onSelect={selectTab} onClose={(path) => void closeTab(path)} />
         {/* 보이지 않는 탭도 마운트해 둔다. 그 탭의 대기 중인 저장이 계속 돈다. */}
         {tabs.map((path) => (
           <section key={path} className="tab-panel" hidden={path !== shown}>
             <DocumentPane path={path} active={path === shown} onCreateBoard={(name, text) => createDoc("board", name, text, true)} />
           </section>
         ))}
-        {tabs.length === 0 && <p className="pane-message">왼쪽에서 문서를 고르세요.</p>}
+        {shown === null && (
+          <FloorPlan
+            key={workspace.root}
+            workspace={workspace}
+            listing={list.listing}
+            docs={docs}
+            recent={recent}
+            diskTick={diskTick}
+            state={list.complete ? "complete" : list.loading ? "reading" : "failed"}
+            query={query}
+            onOpen={openDoc}
+            onCreate={(kind, folder) => askNew({ kind, folder })}
+            onImportSql={() => void pickSql().then((file) => file && askNew({ kind: "sql", file, folder: "" }))}
+            onReveal={(folder) => {
+              setQuery("");
+              setReveal({ folder });
+            }}
+          />
+        )}
       </main>
     </div>
   );

@@ -40,6 +40,10 @@ export class DocController {
   private draftTimer: ReturnType<typeof setTimeout> | undefined;
   private draftWork: Promise<void> = Promise.resolve(); // 복구본 쓰기와 지우기를 한 줄로 세운다
   private listeners = new Set<() => void>();
+  /** 편집기가 아직 schedule하지 않은 입력(쓰던 글자)을 마무리해 넘기게 한다. 저장하기 전에 부른다. */
+  settle: (() => Promise<void>) | null = null;
+  /** 편집기가 원본을 지키려고 저장을 멈췄다. 이유는 편집기가 보여 준다. */
+  stopped = false;
 
   constructor(
     readonly path: string,
@@ -84,6 +88,7 @@ export class DocController {
 
   /** 대기 중인 저장을 즉시 실행한다 (탭 닫기, 앱 종료). */
   async flush() {
+    if (this.settle) await this.settle(); // 없을 때는 기다리지 않는다. 한 박자 늦으면 바로 뒤의 freeze가 이 저장을 놓친다
     clearTimeout(this.timer);
     await this.drain();
     if (this.pending !== null) await this.keepDraft(); // 종료가 막힌 뒤 Dock으로 끄더라도 마지막 입력이 남게 한다
@@ -127,6 +132,10 @@ export class DocController {
     if (this.base !== base || this.saving || !this.canSave()) return;
     const diskVersion = snapshot?.version ?? null;
     if (diskVersion === base) return;
+    if (this.settle) {
+      await this.settle(); // 쓰던 글자가 있으면 말없이 다시 읽지 않고 충돌로 보여 준다
+      if (this.base !== base || this.saving || !this.canSave()) return;
+    }
     if (this.pending !== null) {
       clearTimeout(this.timer);
       this.setOpen({ kind: "conflict", diskVersion });
@@ -292,6 +301,7 @@ async function flushDocs(docs: () => DocController[]) {
 }
 export const flushTab = (tab: string) => flushDocs(() => docsOf(tab));
 export const isTabUnsaved = (tab: string) => docsOf(tab).some((doc) => doc.hasUnsaved);
+export const isTabStopped = (tab: string) => docsOf(tab).some((doc) => doc.stopped);
 export const flushAll = () => flushDocs(() => [...openDocs.values()].map((e) => e.doc));
 export const unsavedTabs = () => [...new Set([...openDocs.values()].filter((e) => e.doc.hasUnsaved).map((e) => e.tab))];
 export const checkAllDocs = () => openDocs.forEach((e) => void e.doc.checkDisk().catch(console.warn));
