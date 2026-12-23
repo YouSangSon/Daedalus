@@ -251,3 +251,11 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .migration-output { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .migration-output select { align-self: flex-start; }
 .migration-sql { flex: 1; min-height: 320px; margin: 0; padding: 8px; overflow: auto; background: var(--film); border-radius: 6px; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+
+/* Excalidraw에서 웹사이트로 가는 단추. 앱 안에서 열 수 없어 숨긴다 */
+.excalidraw .library-menu-browse-button { display: none; }
+/* 도움말 창은 열릴 때 이 링크에 초점을 준다. display: none이면 초점이 없어 Esc로 닫히지 않으므로 접기만 한다 */
+.excalidraw .HelpDialog__header { height: 0; margin: 0; padding: 0; overflow: hidden; }
+/* "아래의 공용 저장소에서 설치하세요"는 숨긴 단추를 가리켜서 바꿔 쓴다 */
+.excalidraw .library-menu-items__no-items__hint { font-size: 0; }
+.excalidraw .library-menu-items__no-items__hint::after { content: "캔버스에서 고른 도형을 여기에 추가하거나, 위의 ⋮ 메뉴에서 라이브러리 파일을 여세요."; font-size: 0.75rem; }
