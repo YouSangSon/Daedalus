@@ -32,7 +32,9 @@ import { planBoardSync, repointScene } from "./syncBoard";
 
 type Scene = Pick<ImportedDataState, "elements" | "appState" | "files" | "scrollToContent">;
 
-export function BoardEditor({ path, active }: { path: string; active: boolean }) {
+type Props = { path: string; active: boolean; onCreateBoard: (name: string, text: string) => Promise<boolean> };
+
+export function BoardEditor({ path, active, onCreateBoard }: Props) {
   const { state, doc } = useDocument(path);
   const text = state.status === "open" ? state.initial : undefined;
   const loaded = useMemo(() => (text === undefined ? null : loadBoard(text)), [text]);
@@ -47,11 +49,18 @@ export function BoardEditor({ path, active }: { path: string; active: boolean })
       {typeof loaded === "string" ? (
         // 보드는 다시 만들 수 없으니 읽지 못한 파일은 덮어쓰지 않는다. 앱 밖에서 고치고 돌아오면 다시 읽는다.
         <p className="pane-message error">{loaded}</p>
+      ) : loaded && loaded.lost.length > 0 ? (
+        <p className="pane-message error">
+          이 앱이 읽지 못하는 요소가 {loaded.lost.length}개 있습니다({[...new Set(loaded.lost)].join(", ")}). 저장하면 그 요소가 사라지므로 원본은 열지 않습니다.{" "}
+          <button onClick={() => void onCreateBoard(`${path.replace(/\.excalidraw$/, "")} 사본`, serializeAsJSON(loaded.scene.elements!, loaded.scene.appState!, loaded.scene.files!, "local"))}>
+            그 요소를 빼고 사본으로 열기
+          </button>
+        </p>
       ) : (
         active && (
           <Board
             key={revision}
-            initial={last.current?.revision === revision ? last.current.scene : { ...loaded, scrollToContent: true }}
+            initial={last.current?.revision === revision ? last.current.scene : { ...loaded?.scene, scrollToContent: true }}
             onScene={(scene) => (last.current = { revision, scene })}
             doc={doc}
             name={path.split("/").pop()!.replace(/\.excalidraw$/, "")}
@@ -62,33 +71,41 @@ export function BoardEditor({ path, active }: { path: string; active: boolean })
   );
 }
 
-// 파일 내용 → 편집기 장면. 열면 안 되는 파일이면 안내 문구를 돌려준다.
-function loadBoard(text: string | null): Scene | string {
+// 파일 내용 → 편집기 장면과 거기서 빠진 요소의 종류. 읽을 수 없는 파일이면 안내 문구를 돌려준다.
+function loadBoard(text: string | null): { scene: Scene; lost: string[] } | string {
   const data = parseBoard(text);
   const retry = "파일을 고치고 앱으로 돌아오면 다시 읽습니다.";
   if (data === null) return `화이트보드 파일을 읽을 수 없습니다(JSON 오류나 Excalidraw 파일이 아님). ${retry}`;
+  // 다른 도구가 만든 파일에는 id나 선의 점이 빠져 있기도 하다. Excalidraw도 id를 새로 주고 너비·높이로 점을 채우지만,
+  // 점이 모자란 선은 채운 뒤에 지운다. 잃지 않게 먼저 채운다
+  const elements = (data.elements ?? []).map((e) => {
+    if (!e) return e;
+    const line = e as { type: string; points?: unknown; width?: number; height?: number };
+    const short = (line.type === "arrow" || line.type === "line") && !(Array.isArray(line.points) && line.points.length > 1);
+    return { ...e, id: e.id || crypto.randomUUID(), ...(short && { points: [[0, 0], [line.width ?? 0, line.height ?? 0]] }) } as typeof e;
+  });
   let scene: Scene;
   let restored: readonly ExcalidrawElement[];
   try {
     // 보이지 않는 요소(빈 글자, 크기 0인 도형 등)는 편집기처럼 삭제 표시하고, 삭제된 요소는 편집기에 넘기지 않는다.
     // 편집기는 띄울 때마다 크기 0인 요소의 버전을 올리므로, 넘기면 열기만 해도 저장된다.
-    restored = restoreElements(data.elements, null, { repairBindings: true, deleteInvisibleElements: true });
+    restored = restoreElements(elements, null, { repairBindings: true, deleteInvisibleElements: true });
     scene = { elements: restored.filter((e) => !e.isDeleted), appState: restoreAppState(data.appState, null), files: data.files ?? {} };
   } catch (e) {
     return `화이트보드 파일의 요소를 읽을 수 없습니다(${e instanceof Error ? e.message : String(e)}). ${retry}`;
   }
   // restoreElements는 이 버전이 모르는 요소를 버리고, 75,000px 넘는 선처럼 다루지 못하는 요소는 삭제 표시한다.
-  // 그대로 열면 다음 저장에서 사라지므로 열지 않는다. 빈 글자와 크기 0인 요소는 Excalidraw가 원래 지우는 것이라 세지 않는다.
+  // 그대로 열면 다음 저장에서 사라지므로 열지 않는다. 빈 글자와 크기 0인 요소, 저장된 선택 영역은
+  // Excalidraw가 원래 지우는 것이라 세지 않는다.
   // shortcut: id가 겹치는 요소 중 뒤의 것이 버려지면 놓친다. 그런 파일을 만나면 id별 개수로 비교한다.
   const byId = new Map(restored.map((e) => [e.id, e]));
-  const dropped = (data.elements ?? []).filter((e) => {
+  const lost = elements.filter((e) => {
     if (!e || e.isDeleted) return false;
     const r = byId.get(e.id);
-    if (!r) return true;
+    if (!r) return e.type as string !== "selection";
     return r.isDeleted && (r.type === "text" ? r.text !== "" : !isInvisiblySmallElement(r));
-  }).length;
-  if (dropped > 0) return `이 앱의 Excalidraw가 읽지 못하거나 지우는 요소가 ${dropped}개 있어 열지 않습니다. 열면 저장할 때 그 요소가 사라집니다.`;
-  return scene;
+  });
+  return { scene, lost: lost.map((e) => String(e?.type)) };
 }
 
 // 파일에 저장되는 것만 본다. 선택·확대·스크롤만 바뀐 onChange는 저장하지 않는다.
@@ -280,7 +297,11 @@ function Board({ initial, onScene, doc, name }: BoardProps) {
           {note.text}
         </p>
       )}
-      <div className="board-canvas">
+      <div
+        className="board-canvas"
+        // 끌어 놓은 보드 파일은 Excalidraw가 지금 보드를 말없이 갈아 끼운다. Shift를 누른 것처럼 넘기면 놓은 자리에 더한다
+        onDropCapture={(e) => Object.defineProperty(e.nativeEvent, "shiftKey", { value: true })}
+      >
         <Excalidraw
           initialData={initial}
           onExcalidrawAPI={setBoard}

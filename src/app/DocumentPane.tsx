@@ -6,11 +6,11 @@ import { ErdEditor } from "../erd/ErdEditor";
 interface Props {
   path: string;
   active: boolean;
-  onCreateBoard: (name: string, text: string) => Promise<boolean>; // ERD를 화이트보드로 복사할 때 새 보드를 만들어 연다
+  onCreateBoard: (name: string, text: string) => Promise<boolean>; // 새 보드를 만들어 연다(ERD를 화이트보드로 복사, 읽지 못하는 요소를 뺀 사본)
 }
 
 export function DocumentPane({ path, active, onCreateBoard }: Props) {
   if (path.endsWith(".dbml")) return <ErdEditor path={path} onCreateBoard={onCreateBoard} />;
   if (path.endsWith(".drawio")) return <DrawioEditor path={path} active={active} />;
-  return <BoardEditor path={path} active={active} />;
+  return <BoardEditor path={path} active={active} onCreateBoard={onCreateBoard} />;
 }

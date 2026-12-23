@@ -102,7 +102,8 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .menu select { color: var(--ink); }
 .menu-title { margin: 0; padding: 5px 8px; color: var(--soft); font-size: 12px; overflow-wrap: anywhere; }
 .danger { color: var(--bad); }
-.modal-backdrop { position: fixed; inset: 0; z-index: 30; background: var(--shade); display: flex; align-items: center; justify-content: center; }
+.modal-backdrop { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: none; color: inherit; background: var(--shade); display: flex; align-items: center; justify-content: center; }
+.modal-backdrop::backdrop { background: none; }
 .modal { width: 380px; background: var(--paper); border-radius: 10px; padding: 16px 20px; box-shadow: 0 12px 32px var(--shadow); }
 .modal h2 { font-size: 16px; margin: 0 0 8px; }
 .modal-path { font-family: var(--mono); word-break: break-all; background: var(--film); padding: 4px 8px; border-radius: 6px; }
@@ -126,6 +127,8 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .tab button:focus-visible { outline-offset: -2px; }
 .tab-close { width: 24px; height: 24px; padding: 4px; background: none; color: var(--soft); }
 .tab-panel { flex: 1; min-height: 0; display: flex; }
+/* 이름을 바꾸다 편집기를 누르면 그 클릭은 이름만 적용한다. 편집기가 새로 떠서 그리던 것이 사라지기 때문이다 */
+.layout:has(.rename input:focus) .tab-panel::after { content: ""; position: absolute; inset: 0; z-index: 20; }
 .tab-panel[hidden] { display: none; }
 /* draw.io는 크기가 0이 되면 보던 자리를 잃어 돌아왔을 때 빈 종이만 보인다. 탭 줄(34px) 아래 같은 크기로 두고 감춘다 */
 .tab-panel[hidden]:has(.drawio-frame) { display: flex; visibility: hidden; position: absolute; inset: 34px 0 0; }

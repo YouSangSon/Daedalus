@@ -1,5 +1,6 @@
 // Rust 명령을 타입으로 감싼 유일한 모듈 (DESIGN 6·7.1).
 import { invoke } from "@tauri-apps/api/core";
+import { decodeSql } from "./erd/sqlText";
 
 export interface Workspace {
   root: string;
@@ -59,7 +60,10 @@ export const api = {
   readDraft: (path: string) => invoke<Draft | null>("read_draft", { path }),
   clearDraft: (path: string) => invoke<void>("clear_draft", { path }),
   listDrafts: () => invoke<string[]>("list_drafts"),
-  importSqlFile: () => invoke<ImportedFile | null>("import_sql_file"),
+  importSqlFile: async (): Promise<ImportedFile | null> => {
+    const file = await invoke<{ name: string; bytes: number[] } | null>("import_sql_file");
+    return file && { name: file.name, text: decodeSql(new Uint8Array(file.bytes)) };
+  },
   gitLog: (path: string) => invoke<GitLog>("git_log", { path }),
   gitFile: (commit: string, path: string) => invoke<string>("git_file", { commit, path }),
   // 큰 PNG도 JSON 숫자 배열이 되지 않게 raw 본문으로 보낸다(DESIGN 6.1). 헤더 값은 ASCII만 되므로 이름을 인코딩한다.

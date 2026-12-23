@@ -1,3 +1,4 @@
+import { Modal } from "./Modal";
 import { KEYS } from "./shortcuts";
 
 const LIST: [string, [string, string][]][] = [
@@ -9,31 +10,29 @@ const LIST: [string, [string, string][]][] = [
 
 export function ShortcutsDialog({ onClose }: { onClose(): void }) {
   return (
-    <div className="modal-backdrop" onKeyDown={(e) => e.key === "Escape" && onClose()} onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal shortcuts" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
-        <h2 id="shortcuts-title">단축키</h2>
-        {LIST.map(([group, items]) => (
-          <section key={group}>
-            <h3>{group}</h3>
-            <dl>
-              {items.map(([name, keys]) => (
-                <div key={name}>
-                  <dt>{name}</dt>
-                  <dd>
-                    <kbd>{keys}</kbd>
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-        ))}
-        <p>화이트보드의 단축키는 보드에서 ?를 누르면 나옵니다.</p>
-        <div className="modal-actions">
-          <button autoFocus onClick={onClose}>
-            닫기
-          </button>
-        </div>
+    <Modal className="shortcuts" labelledBy="shortcuts-title" onClose={onClose} onBackdrop={onClose}>
+      <h2 id="shortcuts-title">단축키</h2>
+      {LIST.map(([group, items]) => (
+        <section key={group}>
+          <h3>{group}</h3>
+          <dl>
+            {items.map(([name, keys]) => (
+              <div key={name}>
+                <dt>{name}</dt>
+                <dd>
+                  <kbd>{keys}</kbd>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ))}
+      <p>화이트보드의 단축키는 보드에서 ?를 누르면 나옵니다.</p>
+      <div className="modal-actions">
+        <button autoFocus onClick={onClose}>
+          닫기
+        </button>
       </div>
-    </div>
+    </Modal>
   );
 }

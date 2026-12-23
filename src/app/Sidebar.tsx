@@ -1,5 +1,6 @@
 // 사이드바: 새로 만들기, 문서 찾기, 폴더와 문서 목록, 이름 바꾸기·옮기기·휴지통 (DESIGN 26.1·33).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
 import type { DocEntry, DocKind, FolderContents, ImportedFile, Listing, Workspace } from "../api";
 import type { SqlSource } from "../erd/exportErd";
 import {
@@ -7,6 +8,7 @@ import {
 } from "./fileOps";
 import { Icon } from "./icons";
 import { Menu, menuAt, type MenuAt } from "./Menu";
+import { Modal } from "./Modal";
 import { isTrashKey, KEYS, onCommand } from "./shortcuts";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { savedTheme, setTheme, THEMES, type Theme } from "./theme";
@@ -47,6 +49,7 @@ export function Sidebar(props: Props) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set()); // 펼친 폴더. 메모리에만 둔다
   const [current, setCurrent] = useState<string | null>(null); // 방향키가 있는 줄. 목록에서 이 줄만 Tab 순서에 든다
   const [renaming, setRenaming] = useState<string | null>(null);
+  const moving = useRef<string | null>(null); // 이름을 바꾸는 중인 문서
   const [renameError, setRenameError] = useState<string | null>(null);
   const [topMenu, setTopMenu] = useState<{ kind: "workspace" | "new"; at: MenuAt } | null>(null);
   const [menu, setMenu] = useState<(Item & { at: MenuAt; moving: boolean }) | null>(null);
@@ -116,17 +119,21 @@ export function Sidebar(props: Props) {
 
   async function submitRename(path: string, value: string) {
     const stem = value.trim();
+    if (moving.current === path) return; // Enter로 옮기는 중에 다른 곳을 눌렀다
     if (stem === splitExt(baseName(path))[0]) return endRename(path);
     const problem = nameProblem(stem);
     if (problem) return setRenameError(problem);
-    if (await onMove(path, renamedPath(path, stem))) endRename(renamedPath(path, stem));
+    moving.current = path;
+    const moved = await onMove(path, renamedPath(path, stem));
+    moving.current = null;
+    if (moved) endRename(path, renamedPath(path, stem));
   }
 
   /** 이름 칸을 닫고 그 줄로 초점을 돌려준다. 그 사이 다른 곳을 눌렀으면 그대로 둔다. */
-  function endRename(path: string) {
+  function endRename(path: string, to = path) {
     const now = document.activeElement;
-    if (now === document.body || list.current?.contains(now)) focusNext.current = path;
-    setRenaming(null);
+    if (now === document.body || list.current?.contains(now)) focusNext.current = to;
+    setRenaming((now) => (now === path ? null : now)); // 옮기는 사이 다른 줄의 이름을 바꾸기 시작했으면 그 칸은 둔다
     openFolders([]); // 이름 칸이 먼저 닫혔어도 다시 그려 초점을 옮긴다
   }
 
@@ -287,7 +294,8 @@ export function Sidebar(props: Props) {
               defaultValue={splitExt(name)[0]}
               onFocus={(e) => e.currentTarget.select()}
               onKeyDown={(e) => e.key === "Escape" && !isTyping(e) && endRename(doc.path)}
-              onBlur={() => setRenaming(null)}
+              // 다른 곳을 누르면 Finder·탐색기처럼 적용한다. 다른 앱으로 옮긴 것이면 입력 칸을 그대로 둔다
+              onBlur={(e) => document.hasFocus() && void submitRename(doc.path, e.currentTarget.value)}
             />
             <span className="hint">{splitExt(name)[1]}</span>
           </form>
@@ -499,30 +507,28 @@ export function Sidebar(props: Props) {
         </Menu>
       )}
 
-      {showKeys && <ShortcutsDialog onClose={() => (setShowKeys(false), workspaceButton.current?.focus())} />}
+      {showKeys && <ShortcutsDialog onClose={() => (flushSync(() => setShowKeys(false)), workspaceButton.current?.focus())} />}
 
       {confirm && (
-        <div className="modal-backdrop" onKeyDown={(e) => e.key === "Escape" && cancelTrash()}>
-          <div className="modal" role="alertdialog" aria-labelledby="trash-title">
-            <h2 id="trash-title">휴지통으로 보낼까요?</h2>
-            <p className="modal-path">{confirm.path}</p>
-            <p>{confirm.detail}</p>
-            <div className="modal-actions">
-              <button autoFocus onClick={cancelTrash}>
-                취소
-              </button>
-              <button
-                className="danger"
-                onClick={() => {
-                  setConfirm(null);
-                  void props.onTrash(confirm.path, confirm.isFolder);
-                }}
-              >
-                휴지통으로 보내기
-              </button>
-            </div>
+        <Modal role="alertdialog" labelledBy="trash-title" onClose={cancelTrash}>
+          <h2 id="trash-title">휴지통으로 보낼까요?</h2>
+          <p className="modal-path">{confirm.path}</p>
+          <p>{confirm.detail}</p>
+          <div className="modal-actions">
+            <button autoFocus onClick={cancelTrash}>
+              취소
+            </button>
+            <button
+              className="danger"
+              onClick={() => {
+                setConfirm(null);
+                void props.onTrash(confirm.path, confirm.isFolder);
+              }}
+            >
+              휴지통으로 보내기
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </aside>
   );

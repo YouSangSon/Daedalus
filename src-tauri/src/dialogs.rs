@@ -16,12 +16,20 @@ const MAX_IMPORT_BYTES: u64 = 10 * 1024 * 1024;
 pub struct ImportedFile {
     /// 확장자를 뺀 파일 이름. 새 문서 이름의 기본값으로 쓴다.
     pub name: String,
-    pub text: String,
+    /// 글자로 바꾸는 일은 웹 화면이 한다. CP949 표가 브라우저에 이미 있다(sqlText.ts).
+    pub bytes: Vec<u8>,
 }
 
 #[tauri::command]
 pub async fn pick_workspace(app: AppHandle, state: State<'_, WorkspaceState>) -> Result<Option<Workspace>, String> {
-    let Some(picked) = app.dialog().file().set_title("작업 폴더 열기").blocking_pick_folder() else {
+    let dialog = app.dialog().file().set_title("작업 폴더 열기");
+    // Windows에서는 부모 창을 정해야 고르는 동안 앱을 쓸 수 없다. 옛 폴더의 문서를 고치는 사이 폴더가 바뀌지 않게 한다
+    #[cfg(windows)]
+    let dialog = match tauri::Manager::get_webview_window(&app, "main") {
+        Some(window) => dialog.set_parent(&window),
+        None => dialog,
+    };
+    let Some(picked) = dialog.blocking_pick_folder() else {
         return Ok(None);
     };
     let root = picked.into_path().map_err(|e| e.to_string())?;
@@ -39,21 +47,19 @@ pub async fn import_sql_file(app: AppHandle) -> Result<Option<ImportedFile>, Str
         return Ok(None);
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
-    let text = read_import(&path, MAX_IMPORT_BYTES)?;
+    let bytes = read_import(&path, MAX_IMPORT_BYTES)?;
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Some(ImportedFile { name, text }))
+    Ok(Some(ImportedFile { name, bytes }))
 }
 
-/// 상한까지만 읽어 UTF-8로 바꾼다. 크기는 메타데이터가 아니라 실제로 읽은 양으로 판단한다.
-fn read_import(path: &Path, max: u64) -> Result<String, String> {
+/// 상한까지만 읽는다. 크기는 메타데이터가 아니라 실제로 읽은 양으로 판단한다.
+fn read_import(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path).and_then(|file| file.take(max + 1).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > max {
         return Err(format!("파일이 너무 큽니다. {}MB까지 가져올 수 있습니다", max / 1024 / 1024));
     }
-    let text = String::from_utf8(bytes).map_err(|_| "UTF-8 텍스트 파일이 아닙니다".to_string())?;
-    // Windows 편집기가 붙이는 BOM을 PostgreSQL·MySQL 파서는 보이지 않는 문법 오류로 본다
-    Ok(text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text))
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -61,21 +67,15 @@ mod tests {
     use super::read_import;
 
     #[test]
-    fn read_import_strips_bom_and_rejects_large_or_binary_files() {
+    fn read_import_rejects_large_files() {
         let dir = std::env::temp_dir().join(format!("daedalus-import-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.sql");
-
-        std::fs::write(&file, "\u{feff}CREATE TABLE a (id int);").unwrap();
-        assert_eq!(read_import(&file, 100).unwrap(), "CREATE TABLE a (id int);");
 
         std::fs::write(&file, "x".repeat(101)).unwrap();
         assert!(read_import(&file, 100).unwrap_err().starts_with("파일이 너무 큽니다"));
         std::fs::write(&file, "x".repeat(100)).unwrap();
         assert_eq!(read_import(&file, 100).unwrap().len(), 100);
-
-        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
-        assert_eq!(read_import(&file, 100).unwrap_err(), "UTF-8 텍스트 파일이 아닙니다");
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

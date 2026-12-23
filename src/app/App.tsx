@@ -38,6 +38,19 @@ const draftOf = async (path: string) => (await draftedDocs()).find((p) => sameNa
 
 const SIDEBAR_KEY = "daedalus.sidebar";
 
+// 열린 탭. 작업 폴더마다 이 기기에 기억한다. 그 사이 사라진 문서는 뺀다. 없는 문서를 열면 빈 문서로 보인다
+const tabsKey = (root: string) => `daedalus.tabs:${root}`;
+async function savedTabs(root: string): Promise<{ tabs: string[]; active: string | null }> {
+  try {
+    const { tabs, active } = JSON.parse(localStorage.getItem(tabsKey(root)) ?? '{"tabs":[],"active":null}') as { tabs: string[]; active: string | null };
+    const there = await Promise.all(tabs.map((path) => api.readDoc(path).then((doc) => doc !== null, () => true)));
+    return { tabs: tabs.filter((_, i) => there[i]), active };
+  } catch (e) {
+    console.warn(e);
+    return { tabs: [], active: null };
+  }
+}
+
 export default function App() {
   const [workspace, setWorkspace] = useState<Workspace | null | undefined>(undefined); // undefined: 복원 중
   const list = useSyncExternalStore(docList.subscribe, docList.getState);
@@ -56,6 +69,9 @@ export default function App() {
   const [diskTick, setDiskTick] = useState(0); // 파일이 바뀌었을 수 있을 때 올린다. 평면도의 미리보기가 다시 읽는다
   const latestTabs = useRef(tabs); // 목록을 기다린 뒤에도 지금 열린 탭을 본다
   latestTabs.current = tabs;
+  const visit = useRef(0); // 폴더를 고를 때마다 올린다. 늦게 끝난 되살리기가 다른 폴더에 탭을 열지 않게 한다
+  const keepTabs = useRef(false); // 열린 탭을 기억해도 되는가. 되살리기 전과 폴더를 바꾸는 동안의 빈 탭은 기억하지 않는다
+  const dormant = useRef(new Set<string>()); // 되살렸지만 아직 보지 않은 탭. 켤 때 draw.io를 여러 개 띄우지 않게 볼 때 연다
   const relinkingFrom = useRef<string | null>(null); // 보드 연결을 고치는 중인 ERD의 옛 경로
   const relocating = useRef(false);
   const focusPanel = useRef(false); // 단축키로 탭을 옮기면 바로 쓸 수 있게 그 편집기에 초점을 준다
@@ -79,12 +95,25 @@ export default function App() {
     try {
       const paths = await draftedDocs();
       if (paths.length === 0) return;
+      paths.forEach((path) => dormant.current.delete(path)); // 저장하지 못한 내용이 있는 탭은 바로 연다
       setTabs((open) => [...new Set([...open, ...paths])]);
       setActive(paths[0]);
     } catch (e) {
       report(e);
     }
   }, [report]);
+
+  /** 지난번에 열어 둔 탭을 되살린다. 저장하지 못한 문서가 있으면 그것을 먼저 보여 준다. */
+  const reopen = useCallback(async (root: string) => {
+    const mine = ++visit.current;
+    const saved = await savedTabs(root);
+    if (visit.current !== mine) return;
+    saved.tabs.forEach((path) => dormant.current.add(path));
+    keepTabs.current = true;
+    setTabs((open) => [...new Set([...saved.tabs, ...open])]);
+    setActive((now) => now ?? saved.active);
+    await openDrafts();
+  }, [openDrafts]);
 
   /** 열린 문서를 모두 저장한다. 충돌 등으로 남은 내용이 있으면 그 탭을 보여 주고 false. */
   const saveAll = useCallback(async () => {
@@ -106,12 +135,12 @@ export default function App() {
       setWorkspace(restored);
       if (!restored) return;
       docList.open();
-      void openDrafts();
+      void reopen(restored.root);
     }, (e) => {
       setWorkspace(null);
       report(e);
     });
-  }, [openDrafts, report]);
+  }, [reopen, report]);
 
   // 창 닫기 버튼과 직접 만든 Quit 메뉴 (8.3). 저장하지 못한 내용이 있으면 종료하지 않는다.
   useEffect(() => {
@@ -141,16 +170,20 @@ export default function App() {
   async function openFolder() {
     if (!(await saveAll())) return;
     // 탭을 먼저 닫는다. 열린 문서가 새 폴더의 같은 상대 경로에 저장되는 일을 막는다.
+    visit.current++;
+    keepTabs.current = false;
     setTabs([]);
     setActive(null);
     const picked = await api.pickWorkspace().catch((e) => (report(e), null));
-    if (!picked) return;
+    if (!picked) return void (workspace && reopen(workspace.root));
+    setTabs([]); // 고르는 동안 연 것도 닫는다
+    setActive(null);
     setWorkspace(picked);
     setQuery("");
     setNewItem(null);
     setNotice(null);
     docList.open();
-    void openDrafts();
+    void reopen(picked.root);
   }
 
   function openDoc(path: string) {
@@ -328,6 +361,15 @@ export default function App() {
 
   // 닫힌 탭을 가리키면 마지막 탭을, 남은 탭이 없으면 평면도를 보여 준다.
   const shown = active === null || tabs.includes(active) ? active : (tabs[tabs.length - 1] ?? null);
+  if (shown !== null) dormant.current.delete(shown);
+  useEffect(() => {
+    if (!workspace || !keepTabs.current) return;
+    try {
+      localStorage.setItem(tabsKey(workspace.root), JSON.stringify({ tabs, active: shown }));
+    } catch (e) {
+      console.warn(e);
+    }
+  }, [workspace, tabs, shown]);
   // shown이 아니라 active를 적는다. 탭을 닫아 저절로 보인 문서는 연 것이 아니다
   useEffect(() => {
     if (active !== null) editRecent((r) => touch(r, active, Date.now()));
@@ -436,7 +478,7 @@ export default function App() {
         )}
         <Tabs tabs={tabs} active={shown} sidebar={sidebar} onSidebar={() => showSidebar(!sidebar)} onSelect={selectTab} onClose={(path) => void closeTab(path)} />
         {/* 보이지 않는 탭도 마운트해 둔다. 그 탭의 대기 중인 저장이 계속 돈다. */}
-        {tabs.map((path) => (
+        {tabs.filter((path) => !dormant.current.has(path)).map((path) => (
           <section key={path} className="tab-panel" hidden={path !== shown}>
             <DocumentPane path={path} active={path === shown} onCreateBoard={(name, text) => createDoc("board", name, text, true)} />
           </section>
