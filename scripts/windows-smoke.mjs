@@ -1,0 +1,38 @@
+// 켜진 Windows 앱의 화면에 붙어 평면도에 시험 문서가 보이는지 확인하고 smoke.png를 남긴다(windows.yml이 부른다).
+import { writeFileSync } from "node:fs";
+
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+async function until(what, get) {
+  for (let i = 0; i < 60; i++) {
+    const value = await get().catch(() => null);
+    if (value) return value;
+    await wait(1000);
+  }
+  throw new Error(`60초 안에 되지 않음: ${what}`);
+}
+const page = await until("앱 화면 열기", async () => (await (await fetch("http://127.0.0.1:9222/json")).json()).find((t) => t.type === "page"));
+const socket = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((done, fail) => ((socket.onopen = done), (socket.onerror = fail)));
+let id = 0;
+const call = (method, params = {}) =>
+  new Promise((done) => {
+    const mine = ++id;
+    const on = ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.id !== mine) return;
+      socket.removeEventListener("message", on);
+      done(message.result);
+    };
+    socket.addEventListener("message", on);
+    socket.send(JSON.stringify({ id: mine, method, params }));
+  });
+const evaluate = async (expression) => (await call("Runtime.evaluate", { expression })).result.value;
+try {
+  await until("평면도에 shop.dbml", () => evaluate(`[...document.querySelectorAll(".card")].some((c) => c.innerText.includes("shop.dbml"))`));
+  await evaluate(`document.querySelector(".card").click()`);
+  await until("ERD에 users 표", () => evaluate(`!!document.querySelector(".react-flow__node")`));
+} finally {
+  console.log(page.url, "\n", await evaluate("document.body.innerText"));
+  writeFileSync("smoke.png", Buffer.from((await call("Page.captureScreenshot")).data, "base64"));
+}
+process.exit(0);

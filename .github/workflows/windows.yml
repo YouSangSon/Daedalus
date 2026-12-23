@@ -1,0 +1,57 @@
+# Windows 설치 파일을 만들고, 설치해서 켜지는지 본다. Actions 탭에서 직접 실행한다(DESIGN 32.1).
+name: windows
+on: workflow_dispatch
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash # fetch-drawio가 sh와 unzip을 쓴다
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm install -g pnpm@10.33.0 && pnpm install --frozen-lockfile
+      - run: pnpm test
+      - if: ${{ !cancelled() }}
+        run: mkdir -p dist && cargo test --locked --manifest-path src-tauri/Cargo.toml
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm install -g pnpm@10.33.0 && pnpm install --frozen-lockfile
+      - run: pnpm tauri build --bundles nsis
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+      - name: 설치하고 켜서 첫 화면 확인
+        shell: pwsh
+        run: |
+          $setup = Get-Item src-tauri/target/release/bundle/nsis/*.exe
+          $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "설치 종료 코드 $($p.ExitCode)" }
+          $ws = "$env:RUNNER_TEMP\시험 폴더"; New-Item -ItemType Directory $ws | Out-Null
+          Set-Content "$ws\shop.dbml" "Table users {`n  id int [pk]`n}"
+          $conf = "$env:APPDATA\com.daedalus.desktop"; New-Item -ItemType Directory -Force $conf | Out-Null
+          @{ lastWorkspace = $ws } | ConvertTo-Json | Set-Content "$conf\settings.json"
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+          $app = Start-Process "$env:LOCALAPPDATA\Daedalus\daedalus.exe" -PassThru
+          node scripts/windows-smoke.mjs
+          if ($LASTEXITCODE -ne 0) { throw '첫 화면이 나오지 않았습니다' }
+          if ($app.HasExited) { throw '앱이 꺼졌습니다' }
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshot
+          path: smoke.png
+          if-no-files-found: ignore
