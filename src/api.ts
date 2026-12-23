@@ -65,6 +65,7 @@ export const api = {
   // 큰 PNG도 JSON 숫자 배열이 되지 않게 raw 본문으로 보낸다(DESIGN 6.1). 헤더 값은 ASCII만 되므로 이름을 인코딩한다.
   exportFile: (bytes: Uint8Array, name: string) =>
     invoke<string | null>("export_file", bytes, { headers: { "x-name": encodeURIComponent(name) } }),
+  openDownloadPage: () => invoke<void>("open_download_page"),
   quit: () => invoke<void>("quit"),
   cancelQuit: () => invoke<void>("cancel_quit"),
 };

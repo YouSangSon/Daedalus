@@ -16,6 +16,7 @@ import { Sidebar } from "./Sidebar";
 import { Tabs } from "./Tabs";
 import { addDoc, addFolder, docList, moveItem, removeItem, type Edit } from "./docList";
 import { affectedTabs } from "./fileOps";
+import { newerVersion } from "./update";
 import { checkAllDocs, flushAll, flushTab, freezeTabs, isTabStopped, isTabUnsaved, thawTabs, unsavedTabs } from "./useDocument";
 
 const NEW_DOC: Record<DocKind, { ext: string; text: string }> = {
@@ -51,6 +52,9 @@ export default function App() {
   const relocating = useRef(false);
   const focusPanel = useRef(false); // 단축키로 탭을 옮기면 바로 쓸 수 있게 그 편집기에 초점을 준다
   const [notice, setNotice] = useState<string | null>(null);
+
+  const [update, setUpdate] = useState<string | null>(null); // 새 버전 번호
+  useEffect(() => void newerVersion().then(setUpdate, () => {}), []); // 인터넷 없이 쓰는 앱이라 실패는 알리지 않는다
 
   const report = useCallback((e: unknown) => setNotice(String(e)), []);
 
@@ -396,6 +400,13 @@ export default function App() {
         onFolderContents={(path) => api.folderContents(path).catch((e) => (report(e), null))}
       />
       <main className="main">
+        {update && (
+          <div className="banner update" role="status">
+            <span>새 버전이 나왔습니다({update}). 받은 설치 파일을 실행하면 업데이트됩니다.</span>
+            <button onClick={() => void api.openDownloadPage().catch(report)}>받기</button>
+            <button onClick={() => setUpdate(null)}>나중에</button>
+          </div>
+        )}
         {notice && (
           <div className="notice" role="status">
             {notice}

@@ -26,11 +26,15 @@ const call = (method, params = {}) =>
     socket.addEventListener("message", on);
     socket.send(JSON.stringify({ id: mine, method, params }));
   });
-const evaluate = async (expression) => (await call("Runtime.evaluate", { expression })).result.value;
+const evaluate = async (expression) => (await call("Runtime.evaluate", { expression, awaitPromise: true })).result.value;
 try {
   await until("평면도에 shop.dbml", () => evaluate(`[...document.querySelectorAll(".card")].some((c) => c.innerText.includes("shop.dbml"))`));
   await evaluate(`document.querySelector(".card").click()`);
   await until("ERD에 users 표", () => evaluate(`!!document.querySelector(".react-flow__node")`));
+  // CSP가 새 버전 확인을 막으면 fetch가 던진다. 응답 번호는 보지 않는다(릴리스가 없으면 404다)
+  const status = await evaluate(`fetch("https://api.github.com/repos/YouSangSon/Daedalus/releases/latest").then((r) => r.status, String)`);
+  console.log("새 버전 확인 응답:", status);
+  if (typeof status !== "number") throw new Error("새 버전 확인이 막혔습니다");
 } finally {
   console.log(page.url, "\n", await evaluate("document.body.innerText"));
   writeFileSync("smoke.png", Buffer.from((await call("Page.captureScreenshot")).data, "base64"));

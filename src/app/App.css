@@ -160,6 +160,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .banner { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid; }
 .banner span { flex: 1; }
 .banner.conflict { background: var(--caution-film); border-color: var(--caution-line); }
+.banner.update { background: var(--hover); border-color: var(--line); }
 .banner.error { background: var(--bad-film); border-color: var(--bad-line); }
 .board-editor { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .board-canvas { flex: 1; min-height: 0; position: relative; }

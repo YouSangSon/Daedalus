@@ -45,6 +45,17 @@ fn cancel_quit(request: State<'_, QuitRequest>) {
     request.0.fetch_add(1, Ordering::SeqCst);
 }
 
+/// 새 버전을 받는 페이지를 기본 브라우저로 연다(DESIGN 35). 화면이 주소를 정하지 못하게 여기에 고정한다.
+#[tauri::command]
+fn open_download_page() -> Result<(), String> {
+    const PAGE: &str = "https://github.com/YouSangSon/Daedalus/releases/latest";
+    #[cfg(windows)]
+    let opener = std::path::Path::new(&std::env::var_os("SystemRoot").ok_or("Windows 폴더를 찾지 못했습니다")?).join("explorer.exe");
+    #[cfg(not(windows))]
+    let opener = "/usr/bin/open";
+    std::process::Command::new(opener).arg(PAGE).spawn().map(drop).map_err(|e| format!("다운로드 페이지를 열지 못했습니다: {e}"))
+}
+
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let quit = MenuItem::with_id(app, "quit", "Daedalus 종료", true, Some("CmdOrCtrl+Q"))?;
     // Windows의 WebView는 Ctrl+C/V를 스스로 처리한다. 메뉴로 두면 단축키를 가로챈다.
@@ -147,6 +158,7 @@ pub fn run() {
             dialogs::export_file,
             git::git_log,
             git::git_file,
+            open_download_page,
             quit,
             cancel_quit,
         ])

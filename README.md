@@ -1,6 +1,6 @@
 # Daedalus
 
-인터넷 없이 내 컴퓨터에서 쓰는 1인용 앱입니다. DBML로 ERD를 그리고, Excalidraw 화이트보드와 draw.io 그림을 편집합니다. 모든 내용은 고른 작업 폴더에 일반 파일로 저장합니다. 설계와 결과는 [DESIGN.md](DESIGN.md)에 있습니다.
+인터넷 없이 내 컴퓨터에서 쓰는 1인용 앱입니다. 켤 때 새 버전이 있는지만 GitHub에 묻고, 인터넷이 없으면 그냥 넘어갑니다. DBML로 ERD를 그리고, Excalidraw 화이트보드와 draw.io 그림을 편집합니다. 모든 내용은 고른 작업 폴더에 일반 파일로 저장합니다. 설계와 결과는 [DESIGN.md](DESIGN.md)에 있습니다.
 
 ```bash
 pnpm install                                   # 처음 한 번
