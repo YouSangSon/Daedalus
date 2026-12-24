@@ -30,9 +30,12 @@ pub struct DocEntry {
 }
 
 #[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct DocSnapshot {
     pub text: String,
     pub version: String,
+    /// 쓰기를 막아 둔 파일. 저장을 거부하므로 화면이 고치기 전에 알린다.
+    pub read_only: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -161,7 +164,7 @@ pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String
     if text.starts_with('\u{feff}') {
         text.drain(..'\u{feff}'.len_utf8());
     }
-    Ok(Some(DocSnapshot { text, version }))
+    Ok(Some(DocSnapshot { text, version, read_only: is_read_only(&resolve(root, rel)?) }))
 }
 
 pub fn save_doc_at(root: &Path, rel: &str, content: impl AsRef<[u8]>, base_version: Option<&str>) -> Result<SaveResult, String> {
@@ -172,12 +175,31 @@ pub fn save_doc_at(root: &Path, rel: &str, content: impl AsRef<[u8]>, base_versi
     if current.as_deref() != base_version {
         return Ok(SaveResult::Conflict { disk_version: current });
     }
+    if current.is_some() && is_read_only(&path) {
+        let unlock = if cfg!(windows) { "파일 속성에서 '읽기 전용'을 꺼 주세요" } else { "Finder의 '정보 가져오기'에서 잠금을 풀거나 쓰기 권한을 주세요" };
+        return Err(format!("읽기 전용 파일입니다. {unlock}"));
+    }
     // 쓰는 동안 다른 프로그램(MCP 서버 등)이 저장했을 수 있어 바꿔 넣기 직전에 다시 본다
     let unchanged = || Ok(disk_version(&path)?.as_deref() == base_version);
     Ok(match write_atomic(&path, content, unchanged).map_err(explain)? {
         Some(version) => SaveResult::Saved { version },
         None => SaveResult::Conflict { disk_version: disk_version(&path).map_err(explain)? },
     })
+}
+
+/// 쓰기를 막아 둔 파일인가. 저장은 새 파일을 바꿔 넣는 것이라, 따로 보지 않으면 그 표시를 지나친다.
+#[cfg(unix)]
+fn is_read_only(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    // 권한 비트만 보면 ACL과 Finder의 잠금, 읽기 전용 디스크를 놓친다
+    // SAFETY: NUL로 끝나는 경로를 넘긴다
+    let denied = unsafe { libc::access(path.as_ptr(), libc::W_OK) } != 0;
+    denied && matches!(io::Error::last_os_error().kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem)
+}
+#[cfg(windows)]
+fn is_read_only(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly())
 }
 
 /// 같은 폴더의 임시 파일에 쓰고 fsync한 뒤 rename한다. 쓰는 도중 죽어도 원본은 이전 내용 그대로다.
@@ -197,7 +219,6 @@ fn write_atomic_with(
     let dir = path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다");
     let name = path.file_name().expect("resolve가 파일 이름을 확인했다").to_string_lossy();
     let tmp = dir.join(format!(".{name}.daedalus-tmp"));
-    let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
     let written = (|| {
         // 남아 있던 임시 파일을 지우고 새로 만든다. 그 자리의 링크를 따라 작업 폴더 밖 파일을 쓰지 않는다
         match fs::remove_file(&tmp) {
@@ -205,11 +226,10 @@ fn write_atomic_with(
             _ => {}
         }
         let mut file = fs::File::create_new(&tmp)?;
+        // 내용보다 먼저 옮긴다. 남에게 막아 둔 문서가 임시 파일로 잠깐 열리지 않는다
+        #[cfg(unix)]
+        keep_metadata(path, &file)?;
         file.write_all(content)?;
-        // 기존 파일의 권한을 새 파일로 옮긴다. Windows의 권한은 읽기 전용 표시뿐이라, 옮기면 임시 파일을 지우지도 못한다
-        if let Some(permissions) = permissions.filter(|_| cfg!(unix)) {
-            file.set_permissions(permissions)?;
-        }
         flush(&file, &full_sync)?;
         drop(file);
         let version = version_of(&fs::metadata(&tmp)?)?;
@@ -236,6 +256,47 @@ fn write_atomic_with(
             Err(e)
         }
     }
+}
+
+/// 사용자가 파일에 붙여 둔 것(권한, 그룹, ACL, Finder 태그 같은 확장 속성, 만든 시각)을 바꿔 넣을 새 파일로 옮긴다.
+/// 권한 말고는 받지 않는 볼륨이 있어 실패해도 저장한다.
+#[cfg(unix)]
+fn keep_metadata(from: &Path, to: &fs::File) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = fs::metadata(from) else { return Ok(()) }; // 새 파일
+    let _ = std::os::unix::fs::fchown(to, None, Some(meta.gid()));
+    to.set_permissions(meta.permissions())?;
+    #[cfg(target_os = "macos")]
+    if let Ok(source) = fs::File::open(from) {
+        use std::ffi::{c_int, c_void};
+        use std::os::{fd::AsRawFd, macos::fs::FileTimesExt};
+        unsafe extern "C" {
+            fn acl_get_fd(fd: c_int) -> *mut c_void;
+            fn acl_init(count: c_int) -> *mut c_void;
+            fn acl_set_fd(fd: c_int, acl: *mut c_void) -> c_int;
+            fn acl_free(acl: *mut c_void) -> c_int;
+        }
+        // COPYFILE_METADATA는 옛 수정 시각까지 옮기고, 만든 시각은 수정 시각으로 바꾼다
+        let _ = meta.created().and_then(|created| to.set_times(fs::FileTimes::new().set_created(created)));
+        let (from, to) = (source.as_raw_fd(), to.as_raw_fd());
+        let quarantine = c"com.apple.quarantine".as_ptr();
+        let mut mark = [0u8; 1024];
+        // SAFETY: 열려 있는 파일의 번호와 이 버퍼의 크기만 넘기고, 받은 ACL은 여기서 푼다
+        unsafe {
+            libc::fcopyfile(from, to, std::ptr::null_mut(), libc::COPYFILE_XATTR);
+            // copyfile은 격리 표시를 새로 적어 내려받은 앱과 시각을 잃는다
+            let size = libc::fgetxattr(from, quarantine, mark.as_mut_ptr().cast(), mark.len(), 0, 0);
+            if size > 0 {
+                libc::fsetxattr(to, quarantine, mark.as_ptr().cast(), size as usize, 0, 0);
+            }
+            // COPYFILE_ACL은 폴더에서 물려받는 항목을 섞어, 남에게 막아 둔 문서를 열 수 있다. ACL이 없던 파일은 빈 것으로 맞춘다
+            let kept = acl_get_fd(from);
+            let acl = if kept.is_null() { acl_init(0) } else { kept };
+            acl_set_fd(to, acl);
+            acl_free(acl);
+        }
+    }
+    Ok(())
 }
 
 /// 디스크까지 내려 쓴다. macOS의 `sync_all`은 F_FULLFSYNC만 부르는데 SMB나 WebDAV 볼륨은 그것을 모른다. 그때만 fsync로 대신한다.
@@ -719,7 +780,7 @@ pub(crate) mod tests {
     fn create_then_update_with_matching_version() {
         let root = temp_root();
         let v1 = saved_version(save_doc_at(&root, "a.dbml", "Table a {}", None).unwrap());
-        assert_eq!(read_doc_at(&root, "a.dbml").unwrap(), Some(DocSnapshot { text: "Table a {}".into(), version: v1.clone() }));
+        assert_eq!(read_doc_at(&root, "a.dbml").unwrap(), Some(DocSnapshot { text: "Table a {}".into(), version: v1.clone(), read_only: false }));
         let v2 = saved_version(save_doc_at(&root, "a.dbml", "Table b {}", Some(&v1)).unwrap());
         assert_ne!(v1, v2);
         assert_eq!(read_doc_at(&root, "a.dbml").unwrap().unwrap().text, "Table b {}");
@@ -856,6 +917,80 @@ pub(crate) mod tests {
             assert!(!text.ends_with('.'), "화면이 뒤에 문장을 잇는다: {text}");
         }
         assert_eq!(explain(io::Error::other("앱이 쓴 문구")), "앱이 쓴 문구");
+    }
+
+    /// 저장은 파일을 새로 만들어 바꿔 넣는다. 그래도 사용자가 파일에 붙여 둔 것은 그대로여야 한다.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_keeps_tags_attributes_acl_group_and_creation_date() {
+        use std::os::unix::fs::MetadataExt;
+        let root = temp_root();
+        write(&root, "a.dbml", "old");
+        let path = root.join("a.dbml");
+        let run = |program: &str, args: &[&str], path: &Path| {
+            let out = std::process::Command::new(program).args(args).arg(path).output().unwrap();
+            assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        run("xattr", &["-w", "com.apple.metadata:_kMDItemUserTags", "(\"중요\\n6\")"], &path);
+        run("xattr", &["-w", "com.example.owner", "dba"], &path);
+        run("xattr", &["-w", "com.apple.quarantine", "0083;5f000000;Safari;5B5F8E0A-0000-4000-8000-000000000000"], &path);
+        run("chmod", &["+a", "group:_www deny read"], &path);
+        run("chmod", &["+a", "user:daemon allow read,write"], &path);
+        std::os::unix::fs::chown(&path, None, Some(12)).unwrap(); // everyone. 누구나 여기 속한다
+        run("touch", &["-t", "202001020304.05"], &path); // 만든 시각도 함께 당겨진다
+        // 폴더에서 물려받는 허용이 저장할 때 새로 붙으면, 막아 둔 문서가 열린다
+        write(&root, "plain.dbml", "old");
+        run("chmod", &["+a", "group:_www allow read,file_inherit"], &root);
+        let version = read_doc_at(&root, "plain.dbml").unwrap().unwrap().version;
+        saved_version(save_doc_at(&root, "plain.dbml", "new", Some(&version)).unwrap());
+        assert_eq!(run("ls", &["-le"], &root.join("plain.dbml")).lines().count(), 1);
+        let look = || {
+            let attributes = ["com.apple.metadata:_kMDItemUserTags", "com.example.owner", "com.apple.quarantine"].map(|name| run("xattr", &["-px", name], &path));
+            let acl = run("ls", &["-le"], &path).lines().skip(1).map(str::to_owned).collect::<Vec<_>>();
+            let meta = fs::metadata(&path).unwrap();
+            (attributes, acl, meta.gid(), meta.mode(), meta.created().unwrap())
+        };
+        let before = look();
+        assert_eq!(before.1.len(), 2);
+        let version = read_doc_at(&root, "a.dbml").unwrap().unwrap().version;
+        saved_version(save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(look(), before);
+        assert!(fs::metadata(&path).unwrap().modified().unwrap().elapsed().unwrap().as_secs() < 600, "수정 시각까지 옛것이면 버전이 겹친다");
+    }
+
+    #[test]
+    fn a_read_only_file_opens_but_is_never_replaced() {
+        let root = temp_root();
+        write(&root, "a.dbml", "original");
+        let path = root.join("a.dbml");
+        let lock = |on| {
+            let mut permissions = fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(on);
+            fs::set_permissions(&path, permissions).unwrap();
+        };
+        let refused = || {
+            let doc = read_doc_at(&root, "a.dbml").unwrap().unwrap();
+            assert!(doc.read_only);
+            let error = save_doc_at(&root, "a.dbml", "new", Some(&doc.version)).unwrap_err();
+            assert!(error.contains("읽기 전용"), "{error}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        };
+        lock(true);
+        refused();
+        lock(false);
+        #[cfg(target_os = "macos")]
+        {
+            // Finder의 잠금은 권한 비트에 보이지 않는다
+            let finder_lock = |flag: &str| assert!(std::process::Command::new("chflags").arg(flag).arg(&path).status().unwrap().success());
+            finder_lock("uchg");
+            refused();
+            finder_lock("nouchg");
+        }
+        let doc = read_doc_at(&root, "a.dbml").unwrap().unwrap();
+        assert!(!doc.read_only);
+        saved_version(save_doc_at(&root, "a.dbml", "new", Some(&doc.version)).unwrap());
     }
 
     #[cfg(unix)]
