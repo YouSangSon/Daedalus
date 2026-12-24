@@ -2,7 +2,7 @@
 // @dbml/core는 SQL 방언 파서 때문에 15MB가 넘어(M2 측정) 처음 쓸 때 불러온다.
 import type { NormalizedModel } from "@dbml/core";
 import { describeError, type SqlDialect, type SqlSource } from "./exportErd.ts";
-import { assertFragment, assertFragments } from "./migrate/fragments.ts";
+import { assertFragment, assertFragments, assertNoNul } from "./migrate/fragments.ts";
 import { assertIndexType, type NormalizedModel as SnapshotModel } from "./migrate/snapshot.ts";
 import { inBlock } from "./migrate/sql/oracle.ts";
 import { incrementType, pgType } from "./migrate/sql/postgres.ts";
@@ -14,6 +14,7 @@ const CLOSES_NAME: Record<SqlDialect, string> = { postgres: '"', mysql: "`", mss
 
 /** 내보내면 뜻이 바뀌거나 다른 문이 섞이는 이름·타입·식·인덱스 종류·예시 데이터(records)를 막는다 */
 function assertExportable(m: NormalizedModel, dialect: SqlDialect, { isNumericType, isBinaryType, isEndpointManySide }: Core) {
+  assertNoNul(m);
   const check = (name: string | null | undefined, char: string) => {
     if (name?.includes(char)) throw new Error(`이름 ${JSON.stringify(name)}에 ${char} 문자가 있어 이 방언으로 내보낼 수 없습니다`);
   };

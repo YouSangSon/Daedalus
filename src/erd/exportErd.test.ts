@@ -109,7 +109,13 @@ describe("SQL 내보내기·가져오기", () => {
         ["postgres", at.기본값("e'a\\' || 'b'")],
         ["postgres", at.기본값("$$'$$ ); DROP TABLE victim; --'")],
         ["postgres", at.기본값("$x$'$x$ ); DROP TABLE victim; --'")],
+        ["postgres", at.기본값("$😀$'$😀$ ); DROP TABLE victim; --'")], // 태그에는 0x80 이상의 글자를 모두 쓸 수 있다
+        ["postgres", at.기본값("1e'a\\' || ')); DROP TABLE victim; --'")], // PostgreSQL 14까지는 1과 e'…'로 읽는다
+        ["postgres", at.기본값("e'a'\n'b\\' || ')); DROP TABLE victim; --'")], // 줄을 바꿔 이어 쓴 문자열도 E'…'의 규칙을 따른다
+        ["mysql", at["표 CHECK"]("c > 0\ndelimiter //\n//\nDROP TABLE victim//\n")],
+        ["mysql", at["표 CHECK"]("c > 0\n  SYSTEM id\n")], // mysql -G는 문 중간의 줄에서도 명령을 읽는다
         ["oracle", at.기본값("q'[']' ); DROP TABLE victim; --'")],
+        ["oracle", at.기본값("1q'[']' ); DROP TABLE victim; --'")],
         ["oracle", at.기본값("1, d int")],
         ["mssql", at["표 CHECK"]("c > 0\nGO\nDROP TABLE victim\nGO\n")],
         ["mssql", at["표 CHECK"]("c > 0\n:r x.sql\n")],
@@ -127,6 +133,8 @@ describe("SQL 내보내기·가져오기", () => {
         ["postgres", at["표 CHECK"]("c ~ '^[a-z]+\\.[a-z]+$' AND c NOT LIKE '%\\'"), "CHECK (c ~ '^[a-z]+\\.[a-z]+$' AND c NOT LIKE '%\\')"],
         ["postgres", at["인덱스 식"]("(data #>> '{a,b}')"), "((data #>> '{a,b}'))"],
         ["postgres", at.기본값("E'a\\\\'"), "DEFAULT (E'a\\\\')"],
+        ["postgres", at["표 CHECK"]("a$b > 0 AND source > 0"), "CHECK (a$b > 0 AND source > 0)"],
+        ["mysql", at["표 CHECK"]("c > 0 AND\nsources > 0"), "CHECK (c > 0 AND\nsources > 0)"],
         ["mysql", at.기본값("'a''b\\n'"), "DEFAULT ('a''b\\n')"],
         ["mysql", at.타입("enum('a','b;c')"), "enum('a','b;c')"],
         ["mssql", at["표 CHECK"]("[a;b] > 0 AND [a]]b] > 0"), "CHECK ([a;b] > 0 AND [a]]b] > 0)"],
@@ -134,6 +142,19 @@ describe("SQL 내보내기·가져오기", () => {
         ["oracle", at["표 CHECK"]("REGEXP_LIKE(c, 'a''b;')"), "CHECK (REGEXP_LIKE(c, 'a''b;'))"],
       ] as const)
         for (const run of both(dbml, d)) expect(await run(), d).toContain(sql);
+    });
+
+    // psql은 NUL에서 줄을 자른다. 노트의 닫는 따옴표가 사라져 다음 노트에 적은 문이 실행됐다
+    it("NUL 문자가 있으면 어디에 있든 SQL을 만들지 않는다", async () => {
+      for (const dbml of [
+        "Table t {\n  c int\n  Note: 'x\\0y'\n}\n",
+        "Table t {\n  c text [default: 'x\\u0000y']\n}\n",
+        'Table "t\0" {\n  c int\n}\n',
+        "Enum e {\n  \"v\\0\"\n}\nTable t {\n  c e\n}\n",
+      ])
+        for (const d of DIALECTS) for (const run of both(dbml, d)) await expect(run(), JSON.stringify(dbml)).rejects.toThrow("NUL");
+      const gone = 'Table "t\0" {\n  c int\n}\n'; // 지우는 표의 이름도 SQL에 들어간다
+      await expect(buildMigration(gone, "Table z {\n  id int\n}\n", "postgres", { source: "a", base: "b", createdAt: "c" })).rejects.toThrow("NUL");
     });
 
     it("예시 데이터의 식도 막는다", async () => {

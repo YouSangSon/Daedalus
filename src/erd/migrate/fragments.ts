@@ -5,21 +5,25 @@ import type { NormalizedModel } from "./snapshot.ts";
 
 type Place = "type" | "default" | "expression";
 
-// 따옴표 밖에서 문을 끝내거나, 주석을 열거나, psql·mysql 명령(\!)이 되거나, 달러 인용을 여는 글자
+// 따옴표 밖에서 문을 끝내거나, 주석을 열거나, psql·mysql 명령(\!)이 되거나, 달러 인용($태그$)을 여는 글자
 const STOPS: Record<SqlDialect, RegExp> = {
-  postgres: /;|--|\/\*|\\|\$[\p{L}\p{N}_]*\$/uy,
-  mysql: /;|--|\/\*|\\|#|\$[\p{L}\p{N}_]*\$/uy,
+  postgres: /;|--|\/\*|[\\$]/y,
+  mysql: /;|--|\/\*|[\\$#]/y,
   mssql: /;|--|\/\*|\\/y,
   oracle: /;|--|\/\*|\\/y,
 };
+const WORD = /[A-Za-z_][\w$]*/y; // 이름 속의 $는 달러 인용을 열지 않는다
 const QUOTES: Record<SqlDialect, Record<string, string>> = {
   postgres: { "'": "'", '"': '"' },
   mysql: { "'": "'", '"': '"', "`": "`" },
   mssql: { "'": "'", '"': '"', "[": "]" },
   oracle: { "'": "'", '"': '"' },
 };
-// sqlcmd와 SSMS는 따옴표 밖의 줄 첫머리에서 명령을 읽는다
-const LINE_COMMAND = /[\r\n]\s*(?:(?:GO|EXIT|QUIT|RESET|ED|ON\s+ERROR)\b|:|!!)/i;
+// 따옴표 밖의 줄 첫머리를 명령으로 읽는 도구가 있다: sqlcmd와 SSMS, 이름 명령을 켠 mysql(-G)
+const LINE_COMMANDS: Partial<Record<SqlDialect, RegExp>> = {
+  mysql: /[\r\n]\s*(?:system|source|delimiter|tee|pager|use|connect)\s/i,
+  mssql: /[\r\n]\s*(?:(?:GO|EXIT|QUIT|RESET|ED|ON\s+ERROR)\b|:|!!)/i,
+};
 // T-SQL은 ; 없이도 문이 이어진다. 타입은 괄호 밖에 쓰므로 문이나 ALTER TABLE의 다른 동작을 시작하는 낱말을 막는다
 const STATEMENT =
   /\b(?:ADD|ALTER|BACKUP|BEGIN|BREAK|BULK|CHECKPOINT|CLOSE|COMMIT|CONTINUE|COPY|CREATE|DBCC|DEALLOCATE|DECLARE|DELETE|DENY|DISABLE|DROP|ELSE|ENABLE|END|EXEC|EXECUTE|FETCH|GET|GOTO|GRANT|IF|INSERT|KILL|MERGE|MOVE|OPEN|PRINT|RAISERROR|READTEXT|RECEIVE|RECONFIGURE|RENAME|RESTORE|RETURN|REVERT|REVOKE|ROLLBACK|SAVE|SELECT|SEND|SET|SHUTDOWN|THROW|TRUNCATE|UPDATE|UPDATETEXT|USE|WAITFOR|WHILE|WRITETEXT)\b/i;
@@ -28,22 +32,30 @@ const STATEMENT =
 function breakout(text: string, dialect: SqlDialect, place: Place): string | undefined {
   // 괄호로 감싸지 않는 자리에서는 쉼표가 다음 컬럼이나 ALTER 동작을 시작한다. @dbml/core는 Oracle 기본값도 감싸지 않는다
   const listed = place === "type" || (place === "default" && dialect === "oracle");
+  let escapes = dialect === "mysql"; // 문자열 안의 역슬래시가 다음 따옴표를 감출 수 있다
   let bare = ""; // 따옴표 안을 뺀 글
   let depth = 0;
   for (let i = 0; i < text.length; ) {
+    WORD.lastIndex = i;
+    const word = WORD.exec(text)?.[0];
+    if (word) {
+      bare += word;
+      i += word.length;
+      if (text[i] === "'" && dialect === "oracle" && /q$/i.test(word)) return "q'"; // q'[…]'은 닫는 글자를 고를 수 있다
+      if (text[i] === "'" && dialect === "postgres" && /e$/i.test(word)) escapes = true; // E'…'. 줄을 바꿔 이어 쓴 문자열에도 이어진다
+      continue;
+    }
     const c = text[i];
     const close = QUOTES[dialect][c];
     if (close) {
-      const prefix = text.slice(Math.max(0, i - 3), i);
-      if (dialect === "oracle" && c === "'" && /(^|[^\w$#])n?q$/i.test(prefix)) return "q'"; // q'[…]'은 닫는 글자를 고를 수 있다
-      const escapes = dialect === "mysql" ? c !== "`" : dialect === "postgres" && c === "'" && /(^|[^\w$])e$/i.test(prefix);
       let end = i + 1;
       for (;;) {
         end = text.indexOf(close, end);
         if (end === -1) return "닫히지 않은 따옴표";
         let slashes = 0;
         while (text[end - 1 - slashes] === "\\") slashes++;
-        if (escapes && slashes % 2 === 1) return "\\'"; // 서버 설정(sql_mode)에 따라 문자열이 여기서 닫히기도 하고 이어지기도 한다
+        // 서버 설정(sql_mode)에 따라 문자열이 여기서 닫히기도 하고 이어지기도 한다
+        if (escapes && slashes % 2 === 1 && (c === "'" || (dialect === "mysql" && c === '"'))) return "\\'";
         if (text[end + 1] !== close) break;
         end += 2;
       }
@@ -61,7 +73,15 @@ function breakout(text: string, dialect: SqlDialect, place: Place): string | und
     i++;
   }
   if (depth > 0) return "짝이 맞지 않는 괄호";
-  if (dialect === "mssql") return (LINE_COMMAND.exec(bare) ?? (place === "type" ? STATEMENT.exec(bare) : null))?.[0].trim();
+  return (LINE_COMMANDS[dialect]?.exec(bare) ?? (dialect === "mssql" && place === "type" ? STATEMENT.exec(bare) : null))?.[0].trim();
+}
+
+/** psql은 NUL에서 줄을 자른다. 문자열의 닫는 따옴표가 사라져 그 뒤에 적은 글이 문이 된다 */
+export function assertNoNul(m: object) {
+  JSON.stringify(m, (_, v) => {
+    if (typeof v === "string" && v.includes("\0")) throw new Error(`SQL을 만들지 않았습니다. NUL 문자가 든 글이 있습니다: ${JSON.stringify(v)}`);
+    return v;
+  });
 }
 
 export function assertFragment(where: string, text: string, dialect: SqlDialect, place: Place) {

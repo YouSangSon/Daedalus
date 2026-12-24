@@ -2,7 +2,7 @@
 // @dbml/core는 SQL 내보내기처럼 처음 쓸 때 불러온다.
 import { describeError } from "../exportErd.ts";
 import { diffSchemas } from "./diff.ts";
-import { assertFragments } from "./fragments.ts";
+import { assertFragments, assertNoNul } from "./fragments.ts";
 import { snapshot, type NormalizedModel } from "./snapshot.ts";
 import { migrationSql, type MigrationHeader, type SqlDialect } from "./sql/index.ts";
 
@@ -25,8 +25,8 @@ export async function buildMigration(
       throw new Error(`${label} DBML을 읽지 못했습니다. ${describeError(e)}`);
     }
   };
-  const { schema: before } = read(base, "기준"); // 기준 문서의 타입과 식은 SQL에 쓰지 않는다
-  const { model, schema: after } = read(current, "지금");
-  assertFragments(model, dialect);
+  const [{ model: old, schema: before }, { model, schema: after }] = [read(base, "기준"), read(current, "지금")];
+  [old, model].forEach(assertNoNul);
+  assertFragments(model, dialect); // 기준 문서의 타입과 식은 SQL에 쓰지 않는다
   return migrationSql(diffSchemas(before, after), { before, after }, dialect, header, options);
 }
