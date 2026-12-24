@@ -378,12 +378,13 @@ it("표준 입출력으로 MCP 대화를 한다", async () => {
   };
   const init = await ask({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } });
   expect(init.result.protocolVersion).toBe("2025-06-18");
-  server.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'); // 답이 없어야 다음 답의 id가 맞는다
-  const list = await ask({ id: 2, method: "tools/list" });
+  // 알림에는 답이 없어야 다음 답의 id가 맞는다
+  const list = await ask('{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}');
   expect([list.id, list.result.tools.length]).toEqual([2, 7]);
   expect((await ask({ id: 3, method: "tools/call", params: { name: "list_documents" } })).result.content[0].text).toBe("문서가 없습니다");
-  const odd = await ask({ id: 9, method: "tools/call", params: { name: "save_document", arguments: { path: "u.dbml", text: "// a\u2028b\n" } } });
-  expect([odd.id, odd.result.isError, file("u.dbml")]).toEqual([9, undefined, "// a\u2028b\n"]);
+  const text = `// a\u2028${"가".repeat(100_000)}\n`; // 여러 조각으로 나뉘어 도착한다
+  const odd = await ask({ id: 9, method: "tools/call", params: { name: "save_document", arguments: { path: "u.dbml", text } } });
+  expect([odd.id, odd.result.isError, file("u.dbml") === text]).toEqual([9, undefined, true]);
   expect((await ask({ id: 4, method: "tools/call", params: { name: "constructor" } })).error.code).toBe(-32602);
   expect((await ask({ id: 5, method: "nope" })).error.code).toBe(-32601);
   const { id, error } = await ask({ id: 6, method: "tools/call", params: { name: { toString: 1 } } });

@@ -465,9 +465,12 @@ const fail = (id, code, message, data) => ({ jsonrpc: "2.0", id, error: { code, 
 async function* messages(input) {
   let rest = "";
   for await (const chunk of input.setEncoding("utf8")) {
-    const lines = (rest + chunk).split("\n");
-    rest = lines.pop();
-    yield* lines;
+    const [first, ...lines] = chunk.split("\n"); // 조각만 나눈다. 받은 전체를 매번 나누면 큰 저장 요청이 느리다
+    rest += first;
+    for (const line of lines) {
+      yield rest;
+      rest = line;
+    }
   }
   yield rest;
 }
