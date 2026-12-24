@@ -3,6 +3,7 @@
 import type { Change, EnumCheck } from "../diff.ts";
 import type { ColumnSnap, ForeignKeySnap, IndexSnap, TableId, TableSnap } from "../snapshot.ts";
 import { changedParts, columnText, defaultSql, dropKey, enumNarrowing, quoteString, showsSchema, tableText, type Ctx, type Dialect, type Rendered, type Stmt } from "./dialect.ts";
+import { lossOf } from "./loss.ts";
 
 const q = (name: string) => `[${name.replace(/]/g, "]]")}]`;
 const n = (s: string) => `N${quoteString(s)}`; // 유니코드 문자열
@@ -208,6 +209,7 @@ ALTER TABLE ${table(t, ctx)} DROP COLUMN ${q(c.column.name)};`),
         return { stmts: [] };
     }
   },
+  loss: (from, to) => lossOf("mssql", typeSql(from), typeSql(to)),
   rename(h, ctx) {
     const from = table({ schema: h.table!.schema, name: h.from }, ctx);
     return h.kind === "column" ? `EXEC sp_rename ${n(`${table(h.table!, ctx)}.${q(h.from)}`)}, ${n(h.to)}, N'COLUMN';` : `EXEC sp_rename ${n(from)}, ${n(h.to)};`;

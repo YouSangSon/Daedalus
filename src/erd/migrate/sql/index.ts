@@ -60,6 +60,12 @@ function commonWarnings(c: Change): Warning[] {
   }
 }
 
+/** 오류 없이 값을 깎는 타입 바꾸기의 경고. 공통 타입 경고(넘으면 실패)와 같은 키로 그 경고를 대신한다 */
+function lossWarning(c: Change, dialect: Dialect): Warning | undefined {
+  const lost = c.op === "alterColumn" && changedParts(c.from, c.to).type && dialect.loss(c.from, c.to);
+  return lost ? { key: riskTypeKey(c.table, c.to.name), kind: "drop", text: `${columnText(c.table, c.to.name)}의 타입을 ${c.from.type}에서 ${c.to.type}로 바꿉니다. ${lost}` } : undefined;
+}
+
 // 경로·커밋 메시지·식의 줄바꿈이 주석을 끝내지 않게 한다. PostgreSQL은 \r 하나로도 -- 주석을 끝낸다
 const oneLine = (s: string) => s.replace(/[\r\n\u2028\u2029]+/g, " ");
 const commentOut = (sql: string, n: number) =>
@@ -107,10 +113,13 @@ export function migrationSql(
       continue;
     }
     // 방언의 경고가 먼저다. 같은 키의 공통 경고를 대신할 수 있다
+    const lost = lossWarning(c, dialect);
+    if (lost) addWarning(lost);
     r.warnings?.forEach(addWarning);
     commonWarnings(c).forEach(addWarning);
-    const hold = c.becauseOf ? dropKey(c.becauseOf) : c.op === "dropTable" || c.op === "dropColumn" ? commonWarnings(c)[0].key : undefined;
-    const rendered = r.stmts.map((s) => ({ ...s, hold: s.hold ?? hold }));
+    const hold = c.becauseOf ? dropKey(c.becauseOf) : c.op === "dropTable" || c.op === "dropColumn" ? commonWarnings(c)[0].key : lost?.key;
+    // 값을 깎는 타입 바꾸기는 새 타입을 전제로 하는 기본값·NOT NULL까지 주석이다. 컬럼 주석(note)은 그대로 바꾼다
+    const rendered = r.stmts.map((s) => ({ ...s, hold: s.hold ?? (lost && s.step === 10 ? undefined : hold) }));
     if (c.op === "addColumn" && rendered[0]) firstStmt.set(`addColumn:${c.table.schema}.${c.table.name}.${c.column.name}`, rendered[0]);
     if (c.op === "createTable" && rendered[0]) firstStmt.set(`createTable:${c.table.id.schema}.${c.table.id.name}`, rendered[0]);
     stmts.push(...rendered);

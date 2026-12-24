@@ -1,0 +1,7 @@
+// 네 방언에서 오류 없이 값을 깎거나(Oracle은 멈춘다) 어림하는 타입 바꾸기
+Table payments {
+  id int [pk]
+  amount int [not null]
+  price decimal(10,2) [default: 1.5]
+  rate real [note: '비율']
+}

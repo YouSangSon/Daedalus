@@ -3,6 +3,7 @@
 import type { Change } from "../diff.ts";
 import type { ColumnSnap, ForeignKeySnap, IndexSnap, TableId, TableSnap } from "../snapshot.ts";
 import { changedParts, columnText, defaultSql, narrows, showsSchema, type Ctx, type Dialect, type Rendered, type Stmt } from "./dialect.ts";
+import { lossOf } from "./loss.ts";
 
 const ENCODE: Record<string, string> = { "\\": "\\\\", "'": "''", "\0": "\\0", "\b": "\\b", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\x1a": "\\Z" };
 const quote = (s: string) => `'${s.replace(/[\\\0\b\n\r\t\x1a']/g, (c) => ENCODE[c])}'`;
@@ -169,6 +170,7 @@ export const mysql: Dialect = {
         return { stmts: [] };
     }
   },
+  loss: (from, to) => lossOf("mysql", typeSql(from), typeSql(to)),
   rename(h, ctx) {
     return h.kind === "column"
       ? `ALTER TABLE ${table(h.table!, ctx)} RENAME COLUMN ${q(h.from)} TO ${q(h.to)};`

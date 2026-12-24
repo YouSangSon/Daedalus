@@ -391,6 +391,93 @@ describe("PostgreSQL 타입 바꾸기", () => {
   });
 });
 
+// PostgreSQL 16과 MariaDB 10.5에서 값이 든 표에 실행해 본 짝이다. SQL Server와 Oracle은 공식 문서의 변환 규칙을 따른다
+describe("값을 깎는 타입 바꾸기", () => {
+  const t = (type: string) => `Table t {\n  id int [pk]\n  c ${type.includes(" ") ? `"${type}"` : type}\n}\n`;
+  const change = /ALTER COLUMN .c. |MODIFY COLUMN .c. |MODIFY \(.c. /;
+
+  it.each([
+    ["postgres", "timestamp", "date", "시각"],
+    ["postgres", "timestamp", "time", "날짜"],
+    ["postgres", "timestamptz", "timestamp", "시간대"],
+    ["postgres", "timestamp with time zone", "timestamp without time zone", "시간대"],
+    ["postgres", "timestamptz", "date", "시각·시간대"],
+    ["postgres", "timestamp(6)", "timestamp(0)", "초 아래"],
+    ["postgres", "timestamp[]", "date[]", "시각"],
+    ["postgres", "interval", "time", "날짜"],
+    ["postgres", "double precision", "int", "소수"],
+    ["postgres", "numeric(12,4)", "int", "소수"],
+    ["postgres", "numeric(12,4)", "numeric(12,2)", "소수"],
+    ["postgres", "numeric", "decimal(10,2)", "소수"],
+    ["postgres", "float8", "real", "어림값"],
+    ["postgres", "bigint", "double precision", "어림값"],
+    ["postgres", "int", "boolean", "0이 아닌"],
+    ["mysql", "datetime", "date", "시각"],
+    ["mysql", "timestamp", "date", "시각"],
+    ["mysql", "datetime", "time", "날짜"],
+    ["mysql", "datetime(6)", "datetime", "초 아래"],
+    ["mysql", "double", "int", "소수"],
+    ["mysql", "decimal(12,4)", "int", "소수"],
+    ["mysql", "double", "float", "어림값"],
+    ["mysql", "int unsigned", "float", "어림값"],
+    ["mssql", "nvarchar(50)", "varchar(50)", "?로"],
+    ["mssql", "varchar", "varchar(50)", "?로"], // 길이 없는 varchar는 nvarchar(255)로 만든다
+    ["mssql", "datetime2", "date", "시각"],
+    ["mssql", "datetimeoffset", "datetime2", "시간대"],
+    ["mssql", "datetime2", "datetime", "초 아래"],
+    ["mssql", "datetime", "smalldatetime", "분까지만"],
+    ["mssql", "float", "int", "소수"],
+    ["mssql", "money", "int", "소수"],
+    ["mssql", "int", "bit", "0이 아닌"],
+    ["oracle", "TIMESTAMP", "DATE", "초 아래"],
+    ["oracle", "timestamp(3) with local time zone", "date", "초 아래"],
+  ] as const)("%s: %s → %s는 번호 주석이고 무엇이 사라지는지(%s) 알린다", (d, from, to, what) => {
+    const sql = sqlFrom(t(from), t(to), d);
+    const n = warningNumber(sql, what);
+    expect(warningSection(sql)[n]).toMatch(/\(지움\) t\.c의 타입을 .* 아래 \[\d+\] 주석을 풀어야 실행됩니다\.$/);
+    expect(live(sql).trim()).toBe("");
+    expect(bodyLines(sql, "c").filter((l) => change.test(l))).toEqual([expect.stringMatching(new RegExp(`^-- \\[${n}\\] `))]);
+    expect(live(sqlFrom(t(from), t(to), d, true))).toMatch(change);
+  });
+
+  it.each([
+    ["postgres", "int", "bigint"],
+    ["postgres", "varchar(20)", "varchar(100)"],
+    ["postgres", "varchar(100)", "varchar(20)"], // 넘치는 값에서 멈춘다
+    ["postgres", "date", "timestamp"],
+    ["postgres", "timestamp(0)", "timestamp"],
+    ["postgres", "int", "numeric(12,2)"],
+    ["postgres", "smallint", "real"],
+    ["postgres", "real", "double precision"],
+    ["postgres", "jsonb", "json"],
+    ["postgres", "bigint", "boolean"], // 캐스트가 없어 멈춘다
+    ["mysql", "int", "bigint"],
+    ["mysql", "date", "datetime"],
+    ["mysql", "decimal(10,2)", "decimal(12,4)"],
+    ["mysql", "int", "boolean"], // tinyint(1)이라 넘치는 값에서 멈춘다
+    ["mssql", "varchar(50)", "nvarchar(50)"],
+    ["mssql", "date", "smalldatetime"],
+    ["mssql", "datetime", "datetime2"],
+    ["mssql", "xml", "nvarchar(max)"],
+    ["oracle", "DATE", "TIMESTAMP"],
+    ["oracle", "TIMESTAMP(0)", "DATE"],
+    ["oracle", "NUMBER(12,4)", "NUMBER(12,2)"], // ORA-01440으로 멈춘다
+  ] as const)("%s: %s → %s는 그대로 실행한다", (d, from, to) => {
+    const sql = sqlFrom(t(from), t(to), d);
+    expect(live(sql)).toMatch(change);
+    expect(sql).not.toContain("(지움)");
+  });
+
+  it.each(DIALECTS)("%s: 같은 컬럼의 기본값·NOT NULL은 함께 주석이다", (d) => {
+    const [from, to] = d === "oracle" ? ["TIMESTAMP", "DATE"] : ["datetime2", "date"].map((x) => (d === "mssql" ? x : x.replace("datetime2", "timestamp")));
+    const doc = (type: string, rest: string) => `Table t {\n  id int [pk]\n  c ${type}${rest}\n}\n`;
+    const sql = sqlFrom(doc(from, ""), doc(to, " [not null, default: `CURRENT_DATE`]"), d);
+    expect(live(sql).trim()).toBe("");
+    expect(sql).toMatch(/^-- \[1\] .*NOT NULL/m);
+    expect(sql).toMatch(/^-- \[1\] .*DEFAULT/m);
+  });
+});
+
 describe("이름과 식의 인용", () => {
   it("PostgreSQL DO 블록은 본문에 없는 달러 인용 표시를 쓰고, RAISE 문구의 따옴표와 %를 풀어 쓴다", () => {
     const sql = sqlFrom(`Table "a$$b" {\n  id int [pk]\n  "it's%" int [unique]\n}\n`, `Table "a$$b" {\n  id int [pk]\n  "it's%" int\n}\n`, "postgres");

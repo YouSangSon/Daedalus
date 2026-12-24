@@ -34,6 +34,7 @@ export interface Dialect {
   transaction: string; // 머리말의 트랜잭션 안내
   firstLine?: (sql: string) => string | undefined; // 결과 맨 앞, 머리말보다 먼저 둘 줄
   render(change: Change, ctx: Ctx): Rendered;
+  loss(from: ColumnSnap, to: ColumnSnap): string | undefined; // 타입을 바꿀 때 오류 없이 사라지는 것
   rename(hint: RenameHint, ctx: Ctx): string;
 }
 

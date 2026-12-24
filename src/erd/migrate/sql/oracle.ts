@@ -215,6 +215,9 @@ const statements: Dialect = {
         return { stmts: [] };
     }
   },
+  // Oracle이 값이 든 컬럼에서 깎아 주는 짝은 TIMESTAMP(시간대가 없거나 LOCAL)에서 DATE뿐이다. 다른 짝은 오류로 멈춘다(ORA-01439·01440·01441)
+  loss: (from, to) =>
+    /^timestamp\s*(\((?!0\))\d+\))?(\s+with local time zone)?$/i.test(typeSql(from).trim()) && /^date$/i.test(typeSql(to).trim()) ? "초 아래 자릿수가 반올림됩니다" : undefined,
   rename(h, ctx) {
     return h.kind === "column"
       ? `ALTER TABLE ${table(h.table!, ctx)} RENAME COLUMN ${q(h.from)} TO ${q(h.to)};`
