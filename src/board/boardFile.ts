@@ -1,6 +1,14 @@
 // 화이트보드 파일(.excalidraw) 읽기 (DESIGN 10). 저장은 Excalidraw의 serializeAsJSON이 맡는다.
 import type { ImportedDataState } from "@excalidraw/excalidraw/data/types";
 
+// serializeAsJSON("local")이 파일에 남기는 화면 상태. 나머지는 저장되지 않으므로 읽지도 않는다
+const SAVED_STATE = ["viewBackgroundColor", "gridSize", "gridStep", "gridModeEnabled", "lockedMultiSelections"] as const;
+
+/** 파일의 appState에서 저장 대상만 남긴다. 다른 도구가 getAppState()를 통째로 적으면 collaborators가 {}가 되어 Excalidraw가 그리다 멈춘다. */
+export function savedState(appState: ImportedDataState["appState"]): ImportedDataState["appState"] {
+  return Object.fromEntries(SAVED_STATE.flatMap((key) => (appState?.[key] == null ? [] : [[key, appState[key]]])));
+}
+
 /** 새 화이트보드 파일의 내용. Excalidraw가 저장하는 파일과 같은 모양이다. */
 export const boardText = (elements: readonly unknown[] = []) =>
   JSON.stringify({ type: "excalidraw", version: 2, source: "daedalus", elements, appState: {}, files: {} }, null, 2);

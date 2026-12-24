@@ -11,6 +11,7 @@ node_modules
 dist
 dist-ssr
 dist-mcp
+dist-licenses
 *.local
 
 # Editor directories and files

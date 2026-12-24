@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseBoard } from "./boardFile";
+import { parseBoard, savedState } from "./boardFile";
 
 describe("화이트보드 파일 읽기", () => {
   it("없거나 빈 파일은 빈 보드다", () => {
@@ -25,5 +25,11 @@ describe("화이트보드 파일 읽기", () => {
     expect(parseBoard(JSON.stringify({ type: "excalidrawlib", libraryItems: [] }))).toBeNull();
     expect(parseBoard(JSON.stringify({ type: "excalidraw", elements: {} }))).toBeNull();
     expect(parseBoard(JSON.stringify({ type: "excalidraw", elements: [], appState: "x" }))).toBeNull();
+  });
+
+  it("저장 대상이 아닌 화면 상태는 읽지 않는다", () => {
+    const appState = { viewBackgroundColor: "#fff", gridModeEnabled: false, gridSize: null, collaborators: {}, selectedElementIds: null };
+    expect(savedState(appState as never)).toEqual({ viewBackgroundColor: "#fff", gridModeEnabled: false });
+    expect(savedState(null)).toEqual({});
   });
 });

@@ -1,4 +1,5 @@
 import { Parser } from "@dbml/core";
+import { buildMigration } from ".";
 import { describe, expect, it } from "vitest";
 import { diffSchemas, mentions, type Change } from "./diff";
 import { snapshot, type NormalizedModel } from "./snapshot";
@@ -390,4 +391,11 @@ describe("문서 형태", () => {
       .map((l) => /\((.+?)\)/.exec(l)![1]);
     expect(kinds).toEqual(["지움", "지움", "이름 바꾸기 후보", "이름 바꾸기 후보"]);
   });
+});
+
+it("줄바꿈 종류만 다르면 바뀐 것이 없다", async () => {
+  const text = "Table users {\n  id int [pk]\n  Note: '''\n  first\n  second\n  '''\n}\n";
+  const header = { source: "a.dbml", base: "b", createdAt: "2026-12-24T00:00:00Z" };
+  const same = await buildMigration(text, text, "mysql", header);
+  expect(await buildMigration(text, text.replace(/\n/g, "\r\n"), "mysql", header)).toBe(same);
 });

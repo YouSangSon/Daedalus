@@ -1,5 +1,6 @@
 // 확인·안내 창. 브라우저의 모달 dialog라 창 뒤로 초점이 나가지 않고, 어디를 눌렀든 Esc로 닫힌다.
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 // ref는 그릴 때마다 같은 함수여야 한다. 바뀌면 창을 닫았다 다시 연다
 function show(dialog: HTMLDialogElement | null) {
@@ -11,7 +12,8 @@ function show(dialog: HTMLDialogElement | null) {
 }
 
 export function Modal(props: { labelledBy: string; className?: string; role?: "alertdialog"; onClose(): void; onBackdrop?(): void; children: ReactNode }) {
-  return (
+  // 탭 안에 그리면 다른 탭으로 넘어갈 때 창만 숨고 화면은 계속 막힌다
+  return createPortal(
     <dialog
       ref={show}
       className="modal-backdrop"
@@ -21,6 +23,7 @@ export function Modal(props: { labelledBy: string; className?: string; role?: "a
       onClick={(e) => e.target === e.currentTarget && props.onBackdrop?.()}
     >
       <div className={`modal ${props.className ?? ""}`}>{props.children}</div>
-    </dialog>
+    </dialog>,
+    document.body,
   );
 }

@@ -1,4 +1,6 @@
 // 문서 하나의 상태 표시: 읽는 중·읽기 실패 안내와 충돌·저장 실패 배너 (DESIGN 8.1·8.2).
+import { useState } from "react";
+import { Modal } from "./Modal";
 import type { DocController, DocState } from "./useDocument";
 
 type OpenState = Extract<DocState, { status: "open" }>;
@@ -24,6 +26,32 @@ function recoveredText(recoveredAt: number, diskVersion: string | null) {
   return `${mine} 디스크의 파일은 ${timeText(disk)}에 바뀌었습니다${disk > recoveredAt ? ". 디스크 쪽이 더 새것입니다" : ""}.`;
 }
 
+/** 내 내용은 되돌릴 수 없이 사라지므로 먼저 묻는다. */
+function Discard({ doc, label }: { doc: DocController; label: string }) {
+  const [asking, setAsking] = useState(false);
+  const cancel = () => setAsking(false);
+  return (
+    <>
+      <button onClick={() => setAsking(true)}>{label}</button>
+      {asking && (
+        <Modal role="alertdialog" labelledBy="discard-title" onClose={cancel}>
+          <h2 id="discard-title">내 내용을 버릴까요?</h2>
+          <p className="modal-path">{doc.path}</p>
+          <p>저장하지 못한 내용과 복구본이 사라지고 디스크의 내용이 열립니다. 되돌릴 수 없습니다.</p>
+          <div className="modal-actions">
+            <button autoFocus onClick={cancel}>
+              취소
+            </button>
+            <button className="danger" onClick={() => (cancel(), void doc.reloadFromDisk())}>
+              버리고 불러오기
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 /** label: 탭 하나가 문서 여러 개를 열 때 어느 파일의 문제인지 붙인다. */
 export function DocProblem({ state, doc, label }: { state: OpenState; doc: DocController; label?: string }) {
   const { problem } = state;
@@ -38,7 +66,7 @@ export function DocProblem({ state, doc, label }: { state: OpenState; doc: DocCo
             : `${problem.diskVersion === null ? "디스크에서 이 파일이 삭제되었습니다." : "앱 밖에서 이 파일이 바뀌었습니다."} 자동 저장을 멈췄습니다. 디스크 내용은 그대로입니다.`}
           {problem.draftFailed && NO_DRAFT}
         </span>
-        <button onClick={() => void doc.reloadFromDisk()}>디스크 내용 불러오기</button>
+        <Discard doc={doc} label="디스크 내용 불러오기" />
         <button onClick={() => void doc.overwriteDisk()}>내 내용으로 덮어쓰기</button>
       </div>
     );
@@ -50,7 +78,7 @@ export function DocProblem({ state, doc, label }: { state: OpenState; doc: DocCo
           {prefix}저장하지 못했습니다: {problem.message}. 다음 입력 때 다시 시도합니다.
           {problem.draftFailed && NO_DRAFT}
         </span>
-        <button onClick={() => void doc.reloadFromDisk()}>내 변경 버리고 디스크 내용 불러오기</button>
+        <Discard doc={doc} label="내 변경 버리고 디스크 내용 불러오기" />
       </div>
     );
   }

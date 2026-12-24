@@ -45,6 +45,7 @@ export function DbmlEditor({ initial, diagnostics, onChange }: Props) {
   });
 
   useEffect(() => {
+    const eol = initial.includes("\r\n") ? "\r\n" : "\n"; // CodeMirror는 줄바꿈을 버린다. 파일이 쓰던 것으로 되돌려 저장한다
     const editor = new EditorView({
       parent: host.current!,
       state: EditorState.create({
@@ -57,7 +58,7 @@ export function DbmlEditor({ initial, diagnostics, onChange }: Props) {
           lintGutter(),
           placeholder(EXAMPLE),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) onChangeRef.current(update.state.doc.toString());
+            if (update.docChanged) onChangeRef.current(update.state.doc.sliceString(0, undefined, eol));
           }),
         ],
       }),

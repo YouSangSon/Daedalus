@@ -4,7 +4,7 @@ import { api, type GitLog } from "../api";
 import { docList } from "../app/docList";
 import { Modal } from "../app/Modal";
 import { describeError, SQL_DIALECTS, type SqlDialect } from "./exportErd";
-import { buildMigration } from "./migrate";
+import { runSql } from "./sqlClient";
 
 type Base = { kind: "git"; hash: string; label: string } | { kind: "file"; path: string };
 type Result = { ok: true; sql: string } | { ok: false; text: string };
@@ -49,18 +49,20 @@ export function MigrationDialog(props: {
   useEffect(() => {
     if (!base) return;
     let live = true;
+    const abort = new AbortController();
     setResult(null);
     setNote(null);
     (async () => {
       const baseText = base.kind === "git" ? await api.gitFile(base.hash, path) : await readOther(base.path);
       const header = { source: path, base: base.kind === "git" ? `Git 커밋 ${base.label}` : base.path, createdAt: new Date().toISOString() };
-      return buildMigration(baseText, current, dialect, header);
+      return runSql("buildMigration", [baseText, current, dialect, header], abort.signal);
     })().then(
       (sql) => live && setResult({ ok: true, sql }),
       (e) => live && setResult({ ok: false, text: describeError(e) }),
     );
     return () => {
       live = false;
+      abort.abort(); // 목록을 빠르게 넘겨도 Worker가 쌓이지 않게
     };
   }, [base, dialect, current, path, readOther]);
 

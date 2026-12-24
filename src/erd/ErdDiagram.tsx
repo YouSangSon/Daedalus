@@ -31,6 +31,7 @@ const FIT = { padding: "40px" as const, maxZoom: 1.25 }; // 테이블이 한두 
 interface Props {
   model: ErdModel; // 마지막으로 파싱에 성공한 모델
   ready: boolean; // 텍스트를 한 번은 파싱했다
+  outdated: boolean; // 디스크에서 텍스트를 다시 읽었고 model은 그 전 것이다. 이때 자리를 정하면 새 위치 파일에 옛 테이블이 들어간다
   stale: boolean; // 텍스트에 오류가 있어 model이 텍스트보다 오래됐다
   initialLayout: LayoutFile; // 마운트할 때만 읽는다. 위치 파일을 다시 읽으면 부모가 key를 바꾼다
   onLayoutChange: (text: string) => void;
@@ -51,7 +52,7 @@ export function ErdDiagram(props: Props) {
   );
 }
 
-function Diagram({ model, ready, stale, initialLayout, onLayoutChange, name, source, exportSql, onMigrate, copyToBoard, view: viewName, onViewChange }: Props) {
+function Diagram({ model, ready, outdated, stale, initialLayout, onLayoutChange, name, source, exportSql, onMigrate, copyToBoard, view: viewName, onViewChange }: Props) {
   const flowApi = useReactFlow<ErdFlowNode, RefFlowEdge>();
   const view = model.views.find((v) => v.name === viewName) ?? null; // DBML에서 사라진 보기는 "전체"로 돌아간다
   const [layout, setLayout] = useState(initialLayout);
@@ -93,6 +94,7 @@ function Diagram({ model, ready, stale, initialLayout, onLayoutChange, name, sou
   // 위치가 없는 테이블·메모에 자리를 준다. 테이블이 하나도 놓이지 않았으면 전체를 정렬하고, 일부만 없으면 아래에 줄지어 놓는다.
   const lastModel = useRef(model);
   useEffect(() => {
+    if (outdated) return;
     const prev = lastModel.current;
     lastModel.current = model;
     const carried = carryRenamed(prev, model, latest.current.tables);
@@ -111,7 +113,7 @@ function Diagram({ model, ready, stale, initialLayout, onLayoutChange, name, sou
     const tables = placeNewTables(model, current.tables, sizes, noteRects);
     const notes = placeNewNotes(model, current.notes, model.tables.flatMap((t) => (tables[t.id] ? [{ ...tables[t.id], ...sizes[t.id] }] : [])));
     if (tables !== current.tables || notes !== current.notes) update({ ...current, tables, notes });
-  }, [model, layout.tables, layout.notes, sizesOf, update]); // 정렬 되돌리기로 위치가 빠진 테이블도 다시 놓는다
+  }, [model, outdated, layout.tables, layout.notes, sizesOf, update]); // 정렬 되돌리기로 위치가 빠진 테이블도 다시 놓는다
 
   const flow = useMemo(() => toFlow(model, { tables: layout.tables, notes: layout.notes }, view), [model, layout.tables, layout.notes, view]);
   const [nodes, setNodes, onNodesChange] = useNodesState<PlacedFlowNode>([]);
@@ -145,10 +147,10 @@ function Diagram({ model, ready, stale, initialLayout, onLayoutChange, name, sou
   const initialized = useNodesInitialized();
   const fitted = useRef(Boolean(layout.viewport));
   useEffect(() => {
-    if (!initialized || fitted.current) return;
+    if (outdated || !initialized || fitted.current) return;
     fitted.current = true;
     void flowApi.fitView(FIT);
-  }, [initialized, flowApi]);
+  }, [outdated, initialized, flowApi]);
 
   // 위치 변경을 노드 종류로 나눠 저장한다(positionUpdates). 메모 크기는 크기 조정이 끝날 때 한 번에 저장한다(saveNoteBox).
   const onChange = useCallback(
@@ -222,7 +224,7 @@ function Diagram({ model, ready, stale, initialLayout, onLayoutChange, name, sou
   return (
     <div className="erd-diagram" ref={root}>
       <div className="erd-toolbar">
-        <button className="tool" title="자동 정렬" aria-label="자동 정렬" onClick={() => void arrange()} disabled={model.tables.length === 0}>
+        <button className="tool" title="자동 정렬" aria-label="자동 정렬" onClick={() => void arrange()} disabled={outdated || model.tables.length === 0}>
           <Icon name="tidy" />
           <span>자동 정렬</span>
         </button>

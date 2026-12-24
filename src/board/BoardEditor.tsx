@@ -27,7 +27,7 @@ import { Menu, menuAt, type MenuAt } from "../app/Menu";
 import { useDark } from "../app/useDark";
 import { useDocument, type DocController } from "../app/useDocument";
 import { linkOf } from "../bridge/boardSync";
-import { parseBoard } from "./boardFile";
+import { parseBoard, savedState } from "./boardFile";
 import { planBoardSync, repointScene } from "./syncBoard";
 
 type Scene = Pick<ImportedDataState, "elements" | "appState" | "files" | "scrollToContent">;
@@ -90,7 +90,7 @@ function loadBoard(text: string | null): { scene: Scene; lost: string[] } | stri
     // 보이지 않는 요소(빈 글자, 크기 0인 도형 등)는 편집기처럼 삭제 표시하고, 삭제된 요소는 편집기에 넘기지 않는다.
     // 편집기는 띄울 때마다 크기 0인 요소의 버전을 올리므로, 넘기면 열기만 해도 저장된다.
     restored = restoreElements(elements, null, { repairBindings: true, deleteInvisibleElements: true });
-    scene = { elements: restored.filter((e) => !e.isDeleted), appState: restoreAppState(data.appState, null), files: data.files ?? {} };
+    scene = { elements: restored.filter((e) => !e.isDeleted), appState: restoreAppState(savedState(data.appState), null), files: data.files ?? {} };
   } catch (e) {
     return `화이트보드 파일의 요소를 읽을 수 없습니다(${e instanceof Error ? e.message : String(e)}). ${retry}`;
   }

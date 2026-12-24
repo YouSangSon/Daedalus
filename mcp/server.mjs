@@ -8,7 +8,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseBoard } from "../src/board/boardFile.ts";
-import { dbmlToSql, SQL_DIALECTS, SQL_SOURCES, sqlToDbml } from "../src/erd/exportErd.ts";
+import { SQL_DIALECTS, SQL_SOURCES } from "../src/erd/exportErd.ts";
+import { dbmlToSql, sqlToDbml } from "../src/erd/sqlCore.ts";
 import { parseLayout } from "../src/erd/layout.ts";
 import { buildMigration } from "../src/erd/migrate/index.ts";
 import { parseDbml } from "../src/erd/parse.ts";
@@ -289,7 +290,7 @@ export async function handle(root, message) {
       return reply({
         protocolVersion: PROTOCOLS.includes(params?.protocolVersion) ? params.protocolVersion : PROTOCOLS[0],
         capabilities: { tools: {} },
-        serverInfo: { name: "daedalus", version: "0.1.5" },
+        serverInfo: { name: "daedalus", version: "0.1.6" },
         instructions: INSTRUCTIONS,
       });
     case "ping":

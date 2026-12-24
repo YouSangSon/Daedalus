@@ -19,6 +19,11 @@ test("한글 입력 상태에서도 듣고, 자판 배열이 다르면 글자를
   expect(commandOf(press("z", "KeyW", { ctrlKey: true }), false)).toBe(null);
 });
 
+test("종료는 Windows에서만 화면이 듣는다", () => {
+  expect(commandOf(press("q", "KeyQ", { ctrlKey: true }), false)).toBe("quit");
+  expect(commandOf(press("q", "KeyQ", { metaKey: true }), true)).toBe(null);
+});
+
 test("Shift나 Alt가 섞인 키는 편집기에 남긴다", () => {
   expect(commandOf(press("P", "KeyP", { metaKey: true, shiftKey: true }), true)).toBe(null);
   expect(commandOf(press("n", "KeyN", { ctrlKey: true, altKey: true }), false)).toBe(null);

@@ -6,8 +6,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type DocKind, type Workspace } from "../api";
 import { boardText } from "../board/boardFile";
 import { relinkBoards } from "../board/syncBoard";
-import { sqlToDbml, type SqlSource } from "../erd/exportErd";
+import type { SqlSource } from "../erd/exportErd";
+import { runSql } from "../erd/sqlClient";
 import { DocumentPane } from "./DocumentPane";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { FloorPlan } from "./FloorPlan";
 import { Icon } from "./icons";
 import { KIND_LABEL, KINDS, type NewItem } from "./NewItemForm";
@@ -153,14 +155,18 @@ export default function App() {
   // 창 닫기 버튼과 직접 만든 Quit 메뉴 (8.3). 저장하지 못한 내용이 있으면 종료하지 않는다.
   useEffect(() => {
     const closing = getCurrentWindow().onCloseRequested(async (event) => {
+      await api.cancelQuit(); // 아래와 같다
       if (!(await saveAll())) event.preventDefault();
     });
-    const quitting = listen("flush-and-quit", async () => {
+    const quit = async () => {
       // 받자마자 응답해 5초 강제 종료를 끈다. 강제 종료는 프런트엔드가 응답하지 못할 때만 돈다(오래 걸리는 저장을 끊지 않게).
       await api.cancelQuit();
       if (await saveAll()) await api.quit();
-    });
-    return () => void Promise.all([closing, quitting]).then((unlisten) => unlisten.forEach((u) => u()));
+    };
+    const quitting = listen("flush-and-quit", quit);
+    // Windows에서는 화면에 초점이 있으면 메뉴의 Ctrl+Q가 듣지 않아 화면도 듣는다
+    const unlistenKey = onCommand((command) => command === "quit" && void quit());
+    return () => (unlistenKey(), void Promise.all([closing, quitting]).then((unlisten) => unlisten.forEach((u) => u())));
   }, [saveAll]);
 
   // 창이 다시 포커스를 받으면 앱 밖의 변경을 확인한다 (8.2).
@@ -356,11 +362,12 @@ export default function App() {
   }
 
   /** SQL을 DBML로 바꿔 새 문서로 만든다. 열린 문서는 건드리지 않는다 (DESIGN 9). */
-  async function importSql(sql: string, source: SqlSource, name: string) {
+  async function importSql(sql: string, source: SqlSource, name: string, signal: AbortSignal) {
     let dbml: string;
     try {
-      dbml = await sqlToDbml(sql, source);
+      dbml = await runSql("sqlToDbml", [sql, source], signal);
     } catch (e) {
+      if (signal.aborted) return false;
       setNotice(`SQL을 읽지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     }
@@ -401,7 +408,7 @@ export default function App() {
   // 새로 만들기와 문서 찾기는 사이드바가 듣는다
   useEffect(() =>
     onCommand((command) => {
-      if (!workspace) return;
+      if (!workspace || command === "quit") return;
       if (command === "save") {
         return void saveAll().then((saved) => {
           // 저장을 멈춘 편집기는 이유를 이미 보여 주고 있다
@@ -480,6 +487,8 @@ export default function App() {
         onOpenFolder={() => void openFolder()}
         onCheckUpdate={() => void checkUpdate()}
         onFeedback={() => void api.openFeedbackPage().catch(report)}
+        onLicenses={() => void api.openLicenses().catch(report)}
+        onLog={() => void api.openLog().catch(report)}
         onOpen={openDoc}
         onCreate={createDoc}
         onPickSql={pickSql}
@@ -503,7 +512,9 @@ export default function App() {
         {/* 보이지 않는 탭도 마운트해 둔다. 그 탭의 대기 중인 저장이 계속 돈다. */}
         {tabs.filter((path) => !dormant.current.has(path)).map((path) => (
           <section key={path} className="tab-panel" hidden={path !== shown}>
-            <DocumentPane path={path} active={path === shown} onCreateBoard={(name, text) => createDoc("board", name, text, true)} />
+            <ErrorBoundary what="이 문서를" retry="문서 다시 열기">
+              <DocumentPane path={path} active={path === shown} onCreateBoard={(name, text) => createDoc("board", name, text, true)} />
+            </ErrorBoundary>
           </section>
         ))}
         {shown === null && (

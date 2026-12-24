@@ -24,6 +24,7 @@ const PATHS = {
   update: <path d="M8 2v8M5 7l3 3 3-3M2.5 13.5h11" />,
   agent: <path d="M2 3h12v10H2zM4.5 6l2 2-2 2M8.5 10h3" />,
   feedback: <path d="M2 3h12v8H7l-3 3v-3H2z" />,
+  paper: <path d="M3.5 2h6l3 3v9h-9zM6 8h4M6 10.5h4" />,
   export: <path d="M8 10V2M5 5l3-3 3 3M2.5 9v5h11V9" />,
 } satisfies Record<string, ReactNode>;
 

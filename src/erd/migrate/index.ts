@@ -15,9 +15,10 @@ export async function buildMigration(
   options?: { includeDestructive?: boolean },
 ): Promise<string> {
   const { Parser } = await import("@dbml/core");
+  // Windows의 Git은 파일을 CRLF로 꺼내고 커밋은 LF로 준다. 그대로 비교하면 여러 줄 메모가 모두 바뀐 것으로 나온다
   const read = (text: string, label: string) => {
     try {
-      return snapshot(new Parser().parse(text, "dbmlv2").normalize() as unknown as NormalizedModel);
+      return snapshot(new Parser().parse(text.replace(/\r\n/g, "\n"), "dbmlv2").normalize() as unknown as NormalizedModel);
     } catch (e) {
       throw new Error(`${label} DBML을 읽지 못했습니다. ${describeError(e)}`);
     }

@@ -1,5 +1,5 @@
 // 새 문서·새 폴더의 이름과 위치, SQL 가져오기의 형식을 받는 칸.
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { DocKind, ImportedFile } from "../api";
 import { SQL_SOURCES, type SqlSource } from "../erd/exportErd";
 import { joinPath, nameProblem } from "./fileOps";
@@ -19,7 +19,7 @@ interface Props {
   rootName: string;
   onCreate(kind: DocKind, name: string): Promise<boolean>; // name은 작업 폴더 기준 경로(확장자 제외)
   onCreateFolder(path: string): Promise<boolean>;
-  onImportSql(sql: string, source: SqlSource, name: string): Promise<boolean>;
+  onImportSql(sql: string, source: SqlSource, name: string, signal: AbortSignal): Promise<boolean>;
   onClose(canceled: boolean): void;
 }
 
@@ -28,7 +28,9 @@ export function NewItemForm({ item, folders, rootName, onCreate, onCreateFolder,
   const [picked, setPicked] = useState(item.folder);
   const [source, setSource] = useState<SqlSource>("postgres");
   const [error, setError] = useState<string | null>(null);
-  const submitting = useRef(false); // 변환(@dbml/core 첫 로드)을 기다리는 동안 Enter를 다시 눌러도 한 번만 만든다
+  const submitting = useRef(false); // 변환을 기다리는 동안 Enter를 다시 눌러도 한 번만 만든다
+  const [importing, setImporting] = useState<AbortController | null>(null);
+  useEffect(() => () => importing?.abort(), [importing]); // 칸을 닫으면 변환도 멈춘다
   const folder = folders.includes(picked) ? picked : ""; // 그 사이 지우거나 옮긴 폴더면 맨 위로
 
   async function submit() {
@@ -38,12 +40,15 @@ export function NewItemForm({ item, folders, rootName, onCreate, onCreateFolder,
     if (submitting.current) return;
     submitting.current = true;
     const path = joinPath(folder, trimmed);
+    const abort = new AbortController();
+    if (item.kind === "sql") setImporting(abort);
     try {
       const done =
-        item.kind === "sql" ? await onImportSql(item.file.text, source, path) : item.kind === "folder" ? await onCreateFolder(path) : await onCreate(item.kind, path);
+        item.kind === "sql" ? await onImportSql(item.file.text, source, path, abort.signal) : item.kind === "folder" ? await onCreateFolder(path) : await onCreate(item.kind, path);
       if (done) onClose(false);
     } finally {
       submitting.current = false;
+      setImporting(null);
     }
   }
 
@@ -97,11 +102,12 @@ export function NewItemForm({ item, folders, rootName, onCreate, onCreateFolder,
           </select>
         </label>
       )}
+      {importing && <p role="status">SQL을 읽는 중입니다. 데이터(INSERT)가 많으면 몇 분 걸립니다. 그동안 다른 문서를 편집해도 됩니다.</p>}
       <div className="new-item-actions">
         <button type="button" onClick={() => onClose(true)}>
           취소
         </button>
-        <button type="submit" className="primary">
+        <button type="submit" className="primary" disabled={importing !== null}>
           {item.kind === "sql" ? "가져오기" : "만들기"}
         </button>
       </div>

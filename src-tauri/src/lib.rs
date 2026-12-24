@@ -1,6 +1,7 @@
 mod dialogs;
 mod drafts;
 mod git;
+mod log;
 mod workspace;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,7 +11,7 @@ use tauri::menu::PredefinedMenuItem;
 use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
-/// 종료 요청 세대. 프런트엔드가 종료를 취소하면 세대가 바뀌어, 대기 중인 강제 종료가 무효가 된다.
+/// 프런트엔드가 종료 요청에 응답한 횟수. 응답하면 값이 바뀌어, 대기 중인 강제 종료가 무효가 된다.
 #[derive(Default)]
 struct QuitRequest(AtomicU64);
 
@@ -19,17 +20,22 @@ const QUIT_FALLBACK: Duration = Duration::from_secs(5);
 
 /// 기본 메뉴의 Quit은 저장 기회 없이 곧바로 끝나므로(DESIGN 8.3) 직접 만든 Quit이 이 함수를 부른다.
 fn request_quit<R: Runtime>(app: &AppHandle<R>) {
-    let generation = app.state::<QuitRequest>().0.fetch_add(1, Ordering::SeqCst) + 1;
     if let Err(e) = app.emit("flush-and-quit", ()) {
-        eprintln!("종료 이벤트를 보내지 못해 바로 종료합니다: {e}");
+        log::write(&format!("종료 이벤트를 보내지 못해 바로 종료합니다: {e}"));
         app.exit(0);
         return;
     }
+    force_quit_later(app);
+}
+
+/// 프런트엔드가 응답하지 않으면 끝낸다. 창 닫기 버튼도 화면이 저장한 뒤에 닫으므로, 화면이 멈추면 이것이 없이는 닫히지 않는다(DESIGN 41).
+fn force_quit_later<R: Runtime>(app: &AppHandle<R>) {
+    let answered = app.state::<QuitRequest>().0.load(Ordering::SeqCst);
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(QUIT_FALLBACK);
-        if app.state::<QuitRequest>().0.load(Ordering::SeqCst) == generation {
-            eprintln!("프런트엔드가 {}초 안에 응답하지 않아 강제로 종료합니다", QUIT_FALLBACK.as_secs());
+        if app.state::<QuitRequest>().0.load(Ordering::SeqCst) == answered {
+            log::write(&format!("프런트엔드가 {}초 안에 응답하지 않아 강제로 종료합니다", QUIT_FALLBACK.as_secs()));
             app.exit(0);
         }
     });
@@ -45,47 +51,58 @@ fn cancel_quit(request: State<'_, QuitRequest>) {
     request.0.fetch_add(1, Ordering::SeqCst);
 }
 
-/// 주소를 기본 브라우저로 연다. 화면이 주소를 정하지 못하게 아래 명령에 고정한 것만 넘긴다.
-fn open_page(url: &str) -> Result<(), String> {
+/// 주소는 기본 브라우저로, 파일은 기본 앱으로 연다. 화면이 대상을 정하지 못하게 Rust가 정한 것만 넘긴다.
+pub(crate) fn open_external(target: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
         // explorer.exe에 넘기면 ?나 &가 든 주소에서 브라우저 대신 폴더 창이 열리기도 한다
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let (open, url) = (wide("open"), wide(url));
+        let (open, target) = (wide("open"), wide(target));
         // SAFETY: 두 문자열은 0으로 끝나고 호출이 끝날 때까지 살아 있다. 나머지 포인터는 비워도 된다.
-        let code = unsafe { ShellExecuteW(std::ptr::null_mut(), open.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) } as usize;
-        if code > 32 { Ok(()) } else { Err(format!("브라우저를 열지 못했습니다(코드 {code})")) }
+        let code = unsafe { ShellExecuteW(std::ptr::null_mut(), open.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) } as usize;
+        if code > 32 { Ok(()) } else { Err(format!("열지 못했습니다(코드 {code})")) }
     }
     #[cfg(not(windows))]
-    std::process::Command::new("/usr/bin/open").arg(url).spawn().map(drop).map_err(|e| format!("브라우저를 열지 못했습니다: {e}"))
+    std::process::Command::new("/usr/bin/open").arg(target).spawn().map(drop).map_err(|e| format!("열지 못했습니다: {e}"))
 }
 
 /// 새 버전을 받는 페이지(DESIGN 35).
 #[tauri::command]
 fn open_download_page() -> Result<(), String> {
-    open_page("https://github.com/YouSangSon/Daedalus/releases/latest")
+    open_external("https://github.com/YouSangSon/Daedalus/releases/latest")
 }
 
 /// 의견을 적는 GitHub 양식(DESIGN 39). 버전과 운영체제만 채운다. 문서 이름이나 내용은 넣지 않는다.
 #[tauri::command]
 fn open_feedback_page(app: AppHandle) -> Result<(), String> {
     let os = if cfg!(windows) { "Windows" } else { "macOS" };
-    open_page(&format!(
+    open_external(&format!(
         "https://github.com/YouSangSon/Daedalus/issues/new?template=feedback.yml&version={}&os={os}",
         app.package_info().version
     ))
 }
 
-/// 앱과 함께 설치된 MCP 서버 파일의 경로(DESIGN 40).
-#[tauri::command]
-fn mcp_server_path(app: AppHandle) -> Result<String, String> {
-    let path = app.path().resolve("mcp/daedalus-mcp.mjs", tauri::path::BaseDirectory::Resource).map_err(|e| e.to_string())?;
+/// 앱과 함께 설치된 파일의 경로.
+fn resource(app: &AppHandle, name: &str) -> Result<String, String> {
+    let path = app.path().resolve(name, tauri::path::BaseDirectory::Resource).map_err(|e| e.to_string())?;
     if !path.is_file() {
-        return Err("MCP 서버 파일이 없습니다. 앱을 다시 설치해 주세요.".into());
+        return Err(format!("{name} 파일이 없습니다. 앱을 다시 설치해 주세요."));
     }
     let path = path.to_string_lossy();
     Ok(path.strip_prefix(r"\\?\").unwrap_or(&path).to_string()) // Windows의 긴 경로 표시. Node가 읽지 못한다
+}
+
+/// MCP 서버 파일의 경로(DESIGN 40).
+#[tauri::command]
+fn mcp_server_path(app: AppHandle) -> Result<String, String> {
+    resource(&app, "mcp/daedalus-mcp.mjs")
+}
+
+/// 앱에 든 오픈소스의 라이선스 고지(DESIGN 41).
+#[tauri::command]
+fn open_licenses(app: AppHandle) -> Result<(), String> {
+    open_external(&resource(&app, "licenses/THIRD-PARTY-NOTICES.txt")?)
 }
 
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
@@ -151,14 +168,23 @@ fn is_app_url(url: &tauri::Url, dev: bool) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // 두 번 켜면 두 앱이 같은 복구본과 열린 탭 기록을 고친다. 이미 켜진 창을 보여 준다. macOS는 스스로 하나만 띄운다. 가장 먼저 등록해야 한다
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }));
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
                 .on_navigation(|_, url| {
                     let allowed = is_app_url(url, cfg!(dev));
                     if !allowed {
-                        eprintln!("앱 밖으로의 이동을 막았습니다: {url}");
+                        log::write(&format!("앱 밖으로의 이동을 막았습니다: {url}"));
                     }
                     allowed
                 })
@@ -166,10 +192,19 @@ pub fn run() {
         )
         .manage(workspace::WorkspaceState::default())
         .manage(QuitRequest::default())
+        .setup(|app| {
+            log::init(app.handle());
+            Ok(())
+        })
         .menu(build_menu)
         .on_menu_event(|app, event| {
             if event.id() == "quit" {
                 request_quit(app);
+            }
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                force_quit_later(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -193,6 +228,9 @@ pub fn run() {
             open_download_page,
             open_feedback_page,
             mcp_server_path,
+            open_licenses,
+            log::log_error,
+            log::open_log,
             quit,
             cancel_quit,
         ])

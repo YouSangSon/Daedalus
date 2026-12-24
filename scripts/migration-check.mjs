@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { Parser } from "@dbml/core";
 import { buildMigration } from "../src/erd/migrate/index.ts";
 import { diffSchemas } from "../src/erd/migrate/diff.ts";
-import { dbmlToSql } from "../src/erd/exportErd.ts";
+import { dbmlToSql } from "../src/erd/sqlCore.ts";
 import { snapshot } from "../src/erd/migrate/snapshot.ts";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "../src/erd/migrate/fixtures");

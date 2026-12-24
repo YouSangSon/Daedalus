@@ -9,12 +9,13 @@ import { useDocument } from "../app/useDocument";
 import { boardText } from "../board/boardFile";
 import { DbmlEditor, goTo } from "./DbmlEditor";
 import { ErdDiagram } from "./ErdDiagram";
-import { dbmlToSql, type SqlDialect } from "./exportErd";
+import type { SqlDialect } from "./exportErd";
 import { EMPTY_LAYOUT, parseLayout } from "./layout";
 import { MigrationDialog } from "./MigrationDialog";
 import { EMPTY_MODEL, type ErdModel } from "./model";
 import type { DbmlDiagnostic } from "./parse";
 import { parseInWorker } from "./parseClient";
+import { runSql } from "./sqlClient";
 import { Splitter } from "./Splitter";
 
 const PARSE_DELAY_MS = 250;
@@ -27,15 +28,15 @@ export const liveErdText = (path: string) => liveTexts.get(path)?.();
 export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard: (name: string, text: string) => Promise<boolean> }) {
   const text = useDocument(path);
   const layout = useDocument(layoutPathOf(path), path);
-  const [parsed, setParsed] = useState<{ model: ErdModel; diagnostics: DbmlDiagnostic[]; ready: boolean }>({ model: EMPTY_MODEL, diagnostics: [], ready: false });
+  const [parsed, setParsed] = useState<{ model: ErdModel; diagnostics: DbmlDiagnostic[]; ready: boolean; revision: number }>({ model: EMPTY_MODEL, diagnostics: [], ready: false, revision: -1 }); // revision: model을 읽은 텍스트의 것
 
   // 파싱에 실패하면 마지막으로 성공한 모델을 그대로 두고 오류만 바꾼다.
   const latestParse = useRef(0);
-  const parse = useCallback((source: string) => {
+  const parse = useCallback((source: string, revision: number) => {
     const ticket = ++latestParse.current;
     void parseInWorker(source).then((result) => {
       if (ticket !== latestParse.current) return; // 더 새 요청이 있다
-      setParsed((prev) => (result.ok ? { model: result.model, diagnostics: [], ready: true } : { model: prev.model, diagnostics: result.diagnostics, ready: true }));
+      setParsed((prev) => (result.ok ? { model: result.model, diagnostics: [], ready: true, revision } : { ...prev, diagnostics: result.diagnostics, ready: true }));
     });
   }, []);
 
@@ -48,7 +49,7 @@ export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard
     if (diskText === null) return;
     latestText.current = diskText;
     clearTimeout(parseTimer.current);
-    parse(diskText);
+    parse(diskText, textRevision);
   }, [textRevision, diskText, parse]);
 
   // 읽기 전이나 디스크에서 사라진 문서의 빈 텍스트를 원본으로 내주지 않는다. 보드 갱신은 디스크를 읽어 "원본 없음"을 알리고, 마이그레이션 버튼은 꺼진다
@@ -64,14 +65,14 @@ export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard
       latestText.current = source;
       text.doc.schedule(source);
       clearTimeout(parseTimer.current);
-      parseTimer.current = setTimeout(() => parse(source), PARSE_DELAY_MS);
+      parseTimer.current = setTimeout(() => parse(source, textRevision), PARSE_DELAY_MS);
     },
-    [text.doc, parse],
+    [text.doc, parse, textRevision],
   );
 
   const name = path.split("/").pop()!.replace(/\.dbml$/, "");
   const exportSql = useCallback(
-    async (dialect: SqlDialect) => api.exportFile(new TextEncoder().encode(await dbmlToSql(latestText.current, dialect)), `${name}.sql`),
+    async (dialect: SqlDialect) => api.exportFile(new TextEncoder().encode(await runSql("dbmlToSql", [latestText.current, dialect])), `${name}.sql`),
     [name],
   );
   // 화이트보드는 .dbml과 같은 폴더에 만든다. 요소의 연결 표시로 보드에서 "ERD에서 갱신"을 한다 (DESIGN 26.3).
@@ -135,6 +136,7 @@ export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard
             key={layoutRevision}
             model={parsed.model}
             ready={parsed.ready}
+            outdated={parsed.revision !== textRevision}
             stale={parsed.diagnostics.length > 0}
             initialLayout={diskLayout ?? EMPTY_LAYOUT}
             onLayoutChange={saveLayout}

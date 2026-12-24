@@ -175,7 +175,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str, may_replace: impl Fn() -> io
             // Windows는 폴더를 파일처럼 열어 fsync할 수 없다.
             if cfg!(unix) {
                 if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all()) {
-                    eprintln!("폴더 fsync 실패(저장은 완료): {e}");
+                    crate::log::write(&format!("폴더 fsync 실패(저장은 완료): {e}"));
                 }
             }
             Ok(version)
@@ -500,7 +500,7 @@ pub fn remember_workspace(app: &AppHandle, root: &Path) -> Result<(), String> {
     let path = settings_path(app)?;
     fs::create_dir_all(path.parent().expect("설정 파일에는 부모 폴더가 있다")).map_err(|e| e.to_string())?;
     let json = serde_json::json!({ "lastWorkspace": root });
-    fs::write(&path, json.to_string()).map_err(|e| e.to_string())
+    write_atomic(&path, &json.to_string(), || Ok(true)).map(drop).map_err(|e| e.to_string())
 }
 
 fn remembered_workspace(app: &AppHandle) -> Option<PathBuf> {

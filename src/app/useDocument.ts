@@ -1,6 +1,7 @@
 // 문서 1개의 읽기, 자동 저장, 충돌 상태 (DESIGN 8.1·8.2).
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, type DocSnapshot, type Draft, type SaveResult } from "../api";
+import { logError } from "./logError";
 
 export type SyncProblem =
   // diskVersion이 null: 디스크에서 파일이 사라짐. 자동 저장을 멈춘다. recoveredAt: 지난번에 남긴 복구본을 연 것이고, 그 복구본을 쓴 시각(ms)이다
@@ -125,24 +126,30 @@ export class DocController {
 
   /** 창이 포커스를 받을 때 앱 밖에서 바뀌었는지 확인한다 (DESIGN 8.2). */
   async checkDisk() {
+    (await this.readChange())?.();
+  }
+
+  /** 디스크에서 바뀐 내용을 읽고, 그것을 반영하는 함수를 돌려준다. 여러 문서를 한 번에 반영하려고 나눴다. */
+  async readChange(): Promise<(() => void) | undefined> {
     if (!this.canSave() || this.saving) return;
     const base = this.base;
     const snapshot = await this.store.readDoc(this.path);
     // 읽는 동안 우리 저장이 시작됐거나 끝났으면 이 결과는 낡았다.
-    if (this.base !== base || this.saving || !this.canSave()) return;
+    const outdated = () => this.base !== base || this.saving !== null || !this.canSave();
+    if (outdated()) return;
     const diskVersion = snapshot?.version ?? null;
     if (diskVersion === base) return;
-    if (this.settle) {
-      await this.settle(); // 쓰던 글자가 있으면 말없이 다시 읽지 않고 충돌로 보여 준다
-      if (this.base !== base || this.saving || !this.canSave()) return;
-    }
-    if (this.pending !== null) {
-      clearTimeout(this.timer);
-      this.setOpen({ kind: "conflict", diskVersion });
-      void this.keepDraft();
-    } else {
-      this.adoptDisk(snapshot);
-    }
+    if (this.settle) await this.settle(); // 쓰던 글자가 있으면 말없이 다시 읽지 않고 충돌로 보여 준다
+    return () => {
+      if (outdated()) return;
+      if (this.pending !== null) {
+        clearTimeout(this.timer);
+        this.setOpen({ kind: "conflict", diskVersion });
+        void this.keepDraft();
+      } else {
+        this.adoptDisk(snapshot);
+      }
+    };
   }
 
   private canSave() {
@@ -173,6 +180,7 @@ export class DocController {
         if (this.state.status !== "open") return; // 그 사이 디스크 내용으로 바꾸기로 했다
         this.pending ??= next;
         this.setOpen({ kind: "saveFailed", message: String(e) });
+        logError(`${this.path}를 저장하지 못했습니다`, e);
         void this.keepDraft();
         return;
       }
@@ -304,7 +312,12 @@ export const isTabUnsaved = (tab: string) => docsOf(tab).some((doc) => doc.hasUn
 export const isTabStopped = (tab: string) => docsOf(tab).some((doc) => doc.stopped);
 export const flushAll = () => flushDocs(() => [...openDocs.values()].map((e) => e.doc));
 export const unsavedTabs = () => [...new Set([...openDocs.values()].filter((e) => e.doc.hasUnsaved).map((e) => e.tab))];
-export const checkAllDocs = () => openDocs.forEach((e) => void e.doc.checkDisk().catch(console.warn));
+/** 한 탭의 문서들은 함께 반영한다. ERD의 텍스트와 위치 파일을 따로 바꾸면 그 사이 옛 테이블을 새 위치 파일에 놓는다. */
+export const checkDocs = async (docs: DocController[]) => {
+  const changes = await Promise.all(docs.map((doc) => doc.readChange().catch(console.warn)));
+  changes.forEach((apply) => apply?.());
+};
+export const checkAllDocs = () => new Set([...openDocs.values()].map((e) => e.tab)).forEach((tab) => void checkDocs(docsOf(tab)));
 
 /**
  * 파일을 옮기거나 지우기 전에 그 탭들을 저장하고 멈춘다 (DESIGN 26.1).

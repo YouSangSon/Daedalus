@@ -30,7 +30,7 @@ const call = (method, params = {}) =>
 const evaluate = async (expression) => (await call("Runtime.evaluate", { expression, awaitPromise: true })).result.value;
 try {
   await until("평면도에 shop.dbml", () => evaluate(`[...document.querySelectorAll(".card")].some((c) => c.innerText.includes("shop.dbml"))`));
-  await evaluate(`document.querySelector(".card").click()`);
+  await evaluate(`[...document.querySelectorAll(".card")].find((c) => c.innerText.includes("shop.dbml")).click()`);
   await until("ERD에 users 표", () => evaluate(`!!document.querySelector(".react-flow__node")`));
   // CSP가 새 버전 확인을 막으면 fetch가 던진다. 응답 번호는 보지 않는다(릴리스가 없으면 404다)
   const status = await evaluate(`fetch("https://api.github.com/repos/YouSangSon/Daedalus/releases/latest").then((r) => r.status, String)`);
@@ -69,6 +69,12 @@ const input = [ask(1, "list_documents", {}), ask(2, "export_sql", { path: "shop.
 const answers = execFileSync("node", [server], { cwd: process.env.SMOKE_WORKSPACE, input, encoding: "utf8" });
 if (!answers.includes("shop.dbml") || !/CREATE TABLE/.test(answers)) throw new Error(`설치된 MCP 서버가 답하지 않습니다: ${answers}`);
 console.log("설치된 MCP 확인:", server);
+
+// SQL 변환 Worker가 WebView2에서 도는지. 작업 폴더가 Git 저장소가 아니라 다른 .dbml이 기준이 된다(DESIGN 41)
+await evaluate(`[...document.querySelectorAll(".tab-panel:not([hidden]) button")].find((b) => b.title === "마이그레이션").click()`);
+await until("마이그레이션 SQL", () => evaluate(`/CREATE TABLE/.test(document.querySelector(".migration-sql")?.textContent)`));
+await evaluate(`[...document.querySelectorAll(".migration .modal-actions button")].at(-1).click()`);
+console.log("SQL Worker 확인");
 
 await pick("의견 보내기");
 await until("브라우저에 의견 양식", async () =>

@@ -72,6 +72,9 @@ export const api = {
   openDownloadPage: () => invoke<void>("open_download_page"),
   mcpServerPath: () => invoke<string>("mcp_server_path"),
   openFeedbackPage: () => invoke<void>("open_feedback_page"),
+  openLicenses: () => invoke<void>("open_licenses"),
+  openLog: () => invoke<void>("open_log"),
+  logError: (message: string) => invoke<void>("log_error", { message }),
   quit: () => invoke<void>("quit"),
   cancelQuit: () => invoke<void>("cancel_quit"),
 };

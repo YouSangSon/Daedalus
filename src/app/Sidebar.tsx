@@ -32,10 +32,12 @@ interface Props {
   onOpenFolder(): void;
   onCheckUpdate(): void;
   onFeedback(): void;
+  onLicenses(): void;
+  onLog(): void;
   onOpen(path: string): void;
   onCreate(kind: DocKind, name: string): Promise<boolean>; // name은 작업 폴더 기준 경로(확장자 제외)
   onPickSql(): Promise<ImportedFile | null>;
-  onImportSql(sql: string, source: SqlSource, name: string): Promise<boolean>;
+  onImportSql(sql: string, source: SqlSource, name: string, signal: AbortSignal): Promise<boolean>;
   onCreateFolder(path: string): Promise<boolean>;
   onMove(from: string, to: string): Promise<boolean>;
   onTrash(path: string, isFolder: boolean): Promise<boolean>;
@@ -445,6 +447,14 @@ export function Sidebar(props: Props) {
               <button role="menuitem" onClick={() => (setTopMenu(null), props.onFeedback())}>
                 <Icon name="feedback" />
                 의견 보내기
+              </button>
+              <button role="menuitem" onClick={() => (setTopMenu(null), props.onLog())}>
+                <Icon name="paper" />
+                오류 기록 열기
+              </button>
+              <button role="menuitem" onClick={() => (setTopMenu(null), props.onLicenses())}>
+                <Icon name="paper" />
+                오픈소스 라이선스
               </button>
               <hr />
               <p className="menu-title">화면 밝기</p>

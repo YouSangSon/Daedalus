@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SaveResult } from "../api";
-import { DocController, type DocState } from "./useDocument";
+import { checkDocs, DocController, type DocState } from "./useDocument";
 
 // Rust save_doc의 충돌 규칙(DESIGN 6.1)을 따르는 메모리 디스크.
 function memoryDisk(text: string | null) {
@@ -235,6 +235,31 @@ describe("앱 밖에서 바뀐 파일", () => {
     expect(problemOf(doc.getState())).toMatchObject({ kind: "conflict" });
     await vi.advanceTimersByTimeAsync(1000);
     expect(disk.file?.text).toBe("theirs");
+  });
+
+  it("포커스 확인: 한 탭의 문서들은 다 읽은 뒤 함께 바꾼다", async () => {
+    const [text, layout] = [await opened("audit"), await opened("audit 위치")];
+    text.disk.editOutside("main");
+    layout.disk.editOutside("main 위치");
+    let release!: () => void;
+    text.disk.readGate = new Promise((r) => (release = r)); // 텍스트가 늦게 읽힌다
+    const checking = checkDocs([text.doc, layout.doc]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(layout.doc.getState()).toMatchObject({ initial: "audit 위치" });
+    release();
+    await checking;
+    expect(text.doc.getState()).toMatchObject({ initial: "main" });
+    expect(layout.doc.getState()).toMatchObject({ initial: "main 위치" });
+  });
+
+  it("포커스 확인: 하나를 읽지 못해도 나머지는 바꾼다", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const [text, layout] = [await opened("a"), await opened("b")];
+    text.disk.editOutside("새 a");
+    layout.disk.failRead = true;
+    await checkDocs([text.doc, layout.doc]);
+    expect(text.doc.getState()).toMatchObject({ initial: "새 a" });
+    expect(layout.doc.getState()).toMatchObject({ initial: "b" });
   });
 
   it("불러오는 중에 누른 덮어쓰기는 무시한다", async () => {

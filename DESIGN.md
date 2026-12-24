@@ -322,7 +322,10 @@ src/
 │   ├── flow.ts           ErdModel + 위치 → React Flow 노드·선 (순수 함수)
 │   ├── TableNode.tsx
 │   ├── RefEdge.tsx
-│   └── exportErd.ts      SQL 가져오기·내보내기, PNG·SVG
+│   ├── sqlCore.ts        SQL 가져오기·내보내기 (@dbml/core)
+│   ├── sql.worker.ts     sqlCore.ts와 마이그레이션을 Web Worker에서 실행
+│   ├── sqlClient.ts      Worker 요청·취소 (runSql)
+│   └── exportErd.ts      SQL 형식 목록, PNG·SVG
 ├── board/
 │   ├── BoardEditor.tsx   Excalidraw 불러오기·저장·내보내기
 │   └── boardFile.ts      .excalidraw 읽기 검사
@@ -420,9 +423,10 @@ export function toFlow(model: ErdModel, positions: Record<TableId, XY>): { nodes
 // 내용이 같은 노드·선은 이전 객체를 돌려준다. React Flow가 같은 객체는 다시 재거나 그리지 않는다
 export function keepUnchanged<T extends { id: string }>(prev: T[], next: T[], same: (a: T, b: T) => boolean): T[];
 
-// erd/exportErd.ts (@dbml/core는 처음 쓸 때 동적 import)
+// erd/exportErd.ts
 export type SqlDialect = "postgres" | "mysql" | "mssql" | "oracle";
 export type SqlSource = SqlDialect | "snowflake";
+// erd/sqlCore.ts (@dbml/core는 처음 쓸 때 동적 import). 화면은 runSql로 Worker에서 부른다
 export function dbmlToSql(dbml: string, dialect: SqlDialect): Promise<string>;
 export function sqlToDbml(sql: string, source: SqlSource): Promise<string>; // 테이블이 없으면 오류
 export function renderErdImage(viewport: HTMLElement, bounds: Rect, kind: "png" | "svg"): Promise<Uint8Array>;
@@ -655,7 +659,7 @@ const savedKey = useRef(sceneKey(initial.elements, initial.appState, initial.fil
 | `layout.ts` | Vitest | 형식이 틀린 항목 거부, 읽을 수 없는 파일(병합 충돌 표시, 다른 버전)은 null, BOM 허용, 저장 형식 왕복. 저장된 위치는 그대로 유지. 새 테이블은 기존 테이블과 겹치지 않는 곳에 배치. ELK 결과가 겹치지 않음 |
 | `flow.ts` | Vitest | 관계선이 올바른 열 연결점과 가까운 쪽을 고름. 자기 참조. 위치 없는 테이블 제외. 내용이 같은 노드·선은 이전 객체 유지 |
 | `parse.reference.test.ts` | Vitest | 같은 DBML을 `parse.ts`와 `@dbml/core`의 `Parser`로 읽어 화면에 쓰는 정보(테이블·열·표시·메모·색·관계와 카디널리티)가 같음. 스키마, 복합 키, TablePartial, 별칭, enum, 다대다, 복합 관계, TableGroup |
-| `exportErd.ts` | Vitest | PostgreSQL로 내보낸 뒤 다시 가져오면 테이블·열·관계가 같음. DBML·SQL 오류가 줄 번호가 붙은 한 줄이 됨. 테이블 없는 SQL은 오류 |
+| `sqlCore.ts` | Vitest | PostgreSQL로 내보낸 뒤 다시 가져오면 테이블·열·관계가 같음. DBML·SQL 오류가 줄 번호가 붙은 한 줄이 됨. 테이블 없는 SQL은 오류 |
 | `dialogs.rs` | `cargo test` + 임시 폴더 | 가져올 파일의 상한 초과 거부 |
 | `erdToBoard.ts` (P2) | Vitest | 배치된 테이블마다 이름표 상자(public이 아닌 스키마는 이름에 붙음), 관계마다 양 끝이 상자 테두리에 닿고 묶인 화살표. 위치 없는 테이블과 그 관계는 빠짐. 같은 두 테이블 사이 관계와 자기 참조 고리가 많아도 상자 테두리 안에서 시작함. 자기 참조가 있는 테이블만 상자·이름표·고리가 한 그룹. 관계 양 끝의 머리는 카디널리티를 따르고, 없어도 되는 쪽은 0이 붙은 머리. 변환 뒤의 실제 묶임(`startBinding`)은 캔버스가 필요해 앱에서 확인한다 |
 | 실제 앱 | `pnpm tauri dev`에서 마일스톤별 시나리오 | 아래 각 마일스톤의 완료 조건 |
@@ -1803,7 +1807,7 @@ M11과 M12를 넣은 배포 앱으로 한 번에 합니다. 원본이 아닌 시
 | 이동 확인과 `rename` 사이 간격, 다른 대소문자로 연 탭, 네트워크 볼륨 | 드물다. 네트워크 볼륨의 저장 실패는 M12의 복구본이 받는다 |
 | 탭을 오갈 때 보드 실행 취소, draw.io 입력 중인 라벨, PNG 64MB, 라이브러리 5MB, 점이 든 따옴표 이름 | [14절](#14-위험과-대안)에서 받아들인 한계 그대로다 |
 | 마이그레이션의 나머지 한계([30절](#30-m10-결과-2026-12-15)) | PostgreSQL `bit(n)`은 M13에서 고쳤고, SQL Server의 정수→`bit`가 남아 있다([31.3](#313-m13-작은-결함)). 나머지는 실패로 멈추거나 머리말에 안내한다. 단 이름 없는 CHECK 바꾸기는 DB에만 있는 CHECK도 지우므로 실행 전에 사람이 봐야 한다 |
-| 의존성 올리기 | `pnpm audit`이 Excalidraw가 쓰는 `nanoid`에서 7건(높음 6, 보통 1)을 알린다. 음수·0·비정수 길이나 사용자 정의 생성기에 관한 것이다. Excalidraw가 그런 값을 넘기는지는 확인하지 않았다. M13에서 호출부를 보고, 해당하면 `pnpm.overrides`로 올린다 |
+| 의존성 올리기 | `nanoid` 알림 7건은 0.1.6에서 `pnpm.overrides`로 올려 없앴다([41절](#41-운영-수준-보강-2026-12-24)) |
 | 새 기능 | 정하지 않는다. M13 뒤 2주쯤 실제로 쓰면서 막힌 일을 적고 그 목록으로 5단계를 정한다 |
 
 ### 31.6 정할 것
@@ -2083,3 +2087,45 @@ Windows에서 업데이트 알림이 뜨지 않는다는 말을 듣고 찾은 �
 | --- | --- |
 | 설치할 때 에이전트에 저절로 연결 | 다른 프로그램의 설정을 말없이 바꾼다. 어느 에이전트를 쓰는지도 알 수 없다 |
 | Node까지 넣은 실행 파일 | 설치 파일이 수십 MB 커진다. Node가 없는 사람이 쓰게 되면 다시 본다 |
+
+## 41. 운영 수준 보강 (2026-12-24)
+
+0.1.6에서 "혼자 쓰는 시제품"과 "남에게 맡길 수 있는 앱"의 차이를 메웠습니다. 전체 코드를 따로 감사해 나온 문제도 함께 고쳤습니다.
+
+### 41.1 고친 결함
+
+"재현"은 고치기 전 버전과 새 버전에 같은 조작을 해 비교했다는 뜻입니다(브라우저에서 앱 화면만 띄움).
+
+| 문제 | 원인 | 고친 것 | 확인 |
+| --- | --- | --- | --- |
+| 보드 파일 하나가 앱 전체를 빈 화면으로 만들고, 다시 켜도 되풀이된다 | 다른 도구가 `getAppState()`를 통째로 적으면 `collaborators`가 `{}`가 되고 Excalidraw가 그리다 멈춘다 | 파일의 `appState`에서 저장 대상 다섯 가지만 읽는다(`savedState`) | 재현 |
+| 문서 하나를 그리다 난 오류가 앱을 빈 화면으로 만든다 | React는 잡지 않은 오류가 나면 화면 전체를 내린다 | 문서마다 오류 경계를 둔다. 다른 탭은 그대로 쓰고, 그 문서는 다시 열 수 있다 | 화면 시험 |
+| INSERT가 든 SQL 덤프를 가져오면 앱이 몇 분 멈춘다. MySQL은 21KB에 CPU 7초가 걸렸다 | `@dbml/core`의 동기 변환을 메인 스레드에서 했다 | 가져오기, 내보내기, 마이그레이션을 Worker 하나로 옮겼다(`sqlClient.ts`). 취소하면 Worker를 끝낸다 | 재현 |
+| 화면이 멈추면 X를 눌러도 창이 닫히지 않는다 | 닫기를 화면의 처리기가 맡는데, 강제 종료는 메뉴의 "종료"에만 있었다 | X에도 같은 5초 대기를 건다 | Mac 시험 앱 |
+| Git 브랜치를 바꾸고 돌아오면 새 브랜치의 위치 파일에 옛 테이블이 들어간다 | 텍스트와 위치 파일을 따로 다시 읽어, 그 사이 옛 모델로 자리를 정했다 | 한 탭의 파일을 함께 반영하고, 지금 텍스트를 읽은 모델로만 자리를 정한다. 저장하지 못한 내용이 있어 충돌로 멈춘 문서는 예외다. 이때는 내가 쓴 표를 그려야 하므로 새 위치 파일에 그 표의 자리가 더해질 수 있다 | 재현 |
+| ERD와 위치 파일을 밖에서 함께 지우면 위치 파일이 되살아난다 | 위와 같다 | 위와 같다 | 재현 |
+| CRLF로 된 `.dbml`은 한 글자만 고쳐도 모든 줄이 바뀐다 | CodeMirror가 줄바꿈 종류를 버린다 | 파일이 쓰던 줄바꿈으로 저장한다 | 재현 |
+| Windows의 Git 저장소에서 스키마가 같아도 마이그레이션에 주석 변경이 나온다 | 작업 파일은 CRLF, 커밋은 LF다 | 줄바꿈을 맞춘 뒤 비교한다 | 테스트 |
+| 충돌 배너의 "디스크 내용 불러오기"가 확인 없이 내 내용을 지운다 | 되돌릴 수 없는데 묻지 않았다 | "내 내용을 버릴까요?"를 먼저 묻는다 | 화면 시험 |
+
+SQL 변환을 빠르게 하지는 않았습니다. INSERT를 정규식으로 빼면 문자열 안의 `;`에서 잘못 끊을 수 있어, 멈추지 않고 취소할 수 있게만 했습니다.
+
+### 41.2 더한 것
+
+- **오류 기록**: 잡지 못한 오류와 저장 실패를 이 컴퓨터의 파일에만 남깁니다. 밖으로 보내지 않습니다. 폴더 메뉴의 "오류 기록 열기"로 봅니다. 오류 문구에 문서 이름이나 내용 일부가 들어갈 수 있으므로 의견을 보낼 때 확인합니다. 1MB가 넘으면 `daedalus.old.log`로 옮기고 새로 씁니다.
+  - Windows: `%LOCALAPPDATA%\com.daedalus.desktop\logs\daedalus.log`
+  - Mac: `~/Library/Logs/com.daedalus.desktop/daedalus.log`
+- **한 번만 켜기(Windows)**: 두 번 켜면 이미 켜진 창을 보여 줍니다. 두 앱이 같은 복구본과 탭 기록을 고치지 않게 합니다. Mac은 운영체제가 막습니다.
+- **Ctrl+Q(Windows)**: 메뉴 단축키는 편집기에 초점이 있으면 듣지 않을 수 있어(코드로만 판단) 화면도 듣습니다.
+- **라이선스 고지**: `pnpm build`가 앱에 든 오픈소스의 고지를 모아 설치 파일에 넣습니다. 폴더 메뉴의 "오픈소스 라이선스"로 봅니다.
+- **의존성**: `pnpm audit --prod`가 알리는 문제가 없습니다. CI가 확인합니다.
+- **Windows CI**: 지난 릴리스 위에 설치, 설치된 버전, 두 번 켜기, 멈춘 화면 닫기를 더했습니다.
+
+### 41.3 하지 않은 것
+
+| 하지 않은 것 | 이유 |
+| --- | --- |
+| 코드 서명 | 유료 인증서가 필요하다. 없으면 Windows가 설치할 때 "알 수 없는 게시자"를 보여 준다 |
+| 자동 업데이트 | 서명 키를 만들고 지켜야 한다. 지금은 새 버전을 알리고 받는 페이지를 연다(35절) |
+| 저장소 라이선스 | 소유자가 정할 일이다. 없으면 다른 사람이 코드를 쓸 수 없다 |
+| 밖에서 지운 문서 알림 | 19절에서 빈 편집기로 두기로 했다. 에이전트가 파일을 지우는 일이 늘면 배너를 다시 검토한다 |

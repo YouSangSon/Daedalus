@@ -1,6 +1,6 @@
 import { exporter } from "@dbml/core";
 import { describe, expect, it } from "vitest";
-import { dbmlToSql, sqlToDbml } from "./exportErd";
+import { dbmlToSql, sqlToDbml } from "./sqlCore";
 import { buildMigration } from "./migrate/index";
 import { parseDbml } from "./parse";
 
