@@ -165,4 +165,4 @@ jobs:
             echo
             echo "설치하는 법과 받은 파일을 확인하는 법은 [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#windows에-설치하기)에, 만들고 확인한 기록은 [Actions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)에 있습니다."
           } > "$RUNNER_TEMP/notes.md"
-          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Daedalus $version" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" * ../CHANGELOG.md --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Daedalus $version" --notes-file "$RUNNER_TEMP/notes.md"
