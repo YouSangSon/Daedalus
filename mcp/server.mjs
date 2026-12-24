@@ -180,8 +180,28 @@ async function listDocs(root) {
   return out.sort();
 }
 
+/** 위치 파일과 보드에서 아는 형식 버전은 2까지다. 더 높은 것을 아는 것처럼 저장하면 새 형식에만 있는 내용을 잃는다. */
+function newerFormat(rel, text) {
+  if (!rel.endsWith(LAYOUT) && !rel.endsWith(".excalidraw")) return null;
+  try {
+    const { version } = JSON.parse(text);
+    return version > 2 ? `이 서버가 아는 것보다 새로운 형식입니다(version ${version}, 아는 것은 2까지). Daedalus를 최신 버전으로 올려 주세요` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 덮어쓰면 안 되는 파일이면 이유를 던진다. */
+async function checkReplaceable(root, rel) {
+  const file = await readBytes(root, rel);
+  const newer = file && newerFormat(rel, new TextDecoder().decode(file.bytes));
+  if (newer) throw new Error(`저장하지 않았습니다. ${rel}을(를) 덮으면 내용을 잃을 수 있습니다. ${newer}`);
+}
+
 /** 앱이 열 수 없는 내용이면 이유를 돌려준다. */
 export function problemOf(rel, text) {
+  const newer = newerFormat(rel, text);
+  if (newer) return newer;
   if (rel.endsWith(LAYOUT)) return parseLayout(text) ? null : "위치 파일 형식이 아닙니다(version 1 또는 2인 JSON)";
   if (rel.endsWith(".dbml")) {
     const result = parseDbml(text);
@@ -259,6 +279,7 @@ const TOOLS = {
     run: async (root, { path, text, base_version }, history) => {
       const problem = problemOf(path, text);
       if (problem) throw new Error(`저장하지 않았습니다. 내용에 문제가 있습니다.\n${problem}`);
+      await checkReplaceable(root, path);
       await keepVersion(history, root, path).catch((e) => console.error(`${path}의 이전 버전을 남기지 못했습니다: ${e.message}`));
       return `저장했습니다\nversion: ${await saveDoc(root, path, text, base_version ?? null)}`;
     },

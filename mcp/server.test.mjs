@@ -112,6 +112,22 @@ it("앱이 열지 못할 내용은 저장하지 않는다", async () => {
   expect(problemOf("a.dbml.layout.json", '{"version":9}')).not.toBeNull();
 });
 
+it.each([
+  ["a.excalidraw", '{"type":"excalidraw","version":2,"elements":[]}', '{"type":"excalidraw","version":3,"elements":[],"next":1}'],
+  ["a.dbml.layout.json", '{"version":2,"tables":{}}', '{"version":3,"tables":{},"next":1}'],
+])("아는 것보다 새로운 형식은 읽기만 한다: %s", async (path, known, newer) => {
+  expect(problemOf(path, known)).toBeNull();
+  writeFileSync(join(root, path), `\uFEFF${newer}`);
+  const read = await call("read_document", { path });
+  expect([read.error, read.text]).toEqual([false, expect.stringContaining(newer)]);
+  const over = await call("save_document", { path, text: known, base_version: versionIn(read) });
+  expect([over.error, over.text, file(path)]).toEqual([true, expect.stringContaining("version 3"), `\uFEFF${newer}`]);
+  expect((await call("check_document", { path })).text).toContain("version 3");
+  // 저장하려는 내용이 새 형식인 경우
+  const made = await call("save_document", { path: `new-${path}`, text: newer });
+  expect([made.error, made.text, readdirSync(root), readdirSync(history)]).toEqual([true, expect.stringContaining("version 3"), [path], []]);
+});
+
 it("작업 폴더 밖, 숨은 폴더, 다른 종류의 파일은 다루지 않는다", async () => {
   for (const path of ["../a.dbml", "/etc/a.dbml", "a/../../b.dbml", ".git/a.dbml", "node_modules/a.dbml", "a.txt", "sub\\a.dbml", ""]) {
     expect((await call("save_document", { path, text: "" })).error, path).toBe(true);
