@@ -94,7 +94,7 @@ jobs:
             $shown = (Get-ItemProperty $key).DisplayVersion
             if ($shown -ne $setup.VersionInfo.ProductVersion) { throw "$($setup.Name) 설치 뒤 버전이 $shown 입니다" }
           }
-          Start-Process "$dir\uninstall.exe" -ArgumentList '/S' -Wait
+          powershell -Command 'Start-Process $env:LOCALAPPDATA\Daedalus\uninstall.exe /S -Wait'
           for ($i = 0; (Test-Path $key) -or (Test-Path "$dir\daedalus.exe"); $i++) {
             if ($i -ge 60) { throw '60초 안에 제거되지 않았습니다' }
             Start-Sleep 1
