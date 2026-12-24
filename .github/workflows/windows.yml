@@ -1,6 +1,9 @@
-# Windows 설치 파일을 만들고, 설치해서 켜지는지 본다. Actions 탭에서 직접 실행한다(DESIGN 32.1).
+# Windows 설치 파일을 만들고, 설치해서 켜지는지 본다(DESIGN 32.1). 버전 태그를 push하면 릴리스 초안까지 만든다.
 name: windows
-on: workflow_dispatch
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: read
 defaults:
@@ -8,43 +11,33 @@ defaults:
     shell: bash # fetch-drawio가 sh를 쓴다
 jobs:
   test:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - run: npm install -g pnpm@10.33.0 && pnpm install --frozen-lockfile
-      - run: pnpm audit --prod
-      - if: ${{ !cancelled() }}
-        run: pnpm test
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+    uses: ./.github/workflows/check.yml
   installer:
+    needs: test # 시험과 취약점 검사를 통과한 코드로만 만든다
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
-      - run: npm install -g pnpm@10.33.0 && pnpm install --frozen-lockfile
+          persist-credentials: false
+      - uses: ./.github/actions/setup
       - run: pnpm tauri build --bundles nsis
+      - run: |
+          mkdir release
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe dist-licenses/sbom.cdx.json release/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer
-          path: src-tauri/target/release/bundle/nsis/*.exe
+          path: release/
           if-no-files-found: error
-      - name: 설치하고 켜서 첫 화면 확인
-        shell: pwsh
+      - name: 지난 릴리스 받기
+        run: gh release download --repo "$GITHUB_REPOSITORY" --pattern '*-setup.exe' --dir "$RUNNER_TEMP/old"
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: 지난 릴리스 위에 설치하고 켜서 첫 화면 확인
+        shell: pwsh
         run: |
-          # 쓰던 사람처럼 지난 릴리스 위에 설치한다
-          gh release download --repo $env:GITHUB_REPOSITORY --pattern '*-setup.exe' --dir "$env:RUNNER_TEMP\old"
-          if ($LASTEXITCODE -ne 0) { throw '지난 릴리스를 받지 못했습니다' }
-          foreach ($setup in (Get-Item "$env:RUNNER_TEMP\old\*.exe"), (Get-Item src-tauri/target/release/bundle/nsis/*.exe)) {
+          foreach ($setup in (Get-Item "$env:RUNNER_TEMP\old\*.exe"), (Get-Item release\*.exe)) {
             $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "$($setup.Name) 설치 종료 코드 $($p.ExitCode)" }
           }
@@ -52,7 +45,11 @@ jobs:
           $want = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
           $got = (Get-Item $exe).VersionInfo.ProductVersion
           if ($got -ne $want) { throw "설치된 버전이 $got 입니다($want 이어야 함)" }
-          if (-not (Test-Path "$env:LOCALAPPDATA\Daedalus\licenses\THIRD-PARTY-NOTICES.txt")) { throw '라이선스 고지가 없습니다' }
+          $shown = (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Daedalus).DisplayVersion
+          if ($shown -ne $want) { throw "설치된 앱 목록의 버전이 $shown 입니다($want 이어야 함)" }
+          foreach ($file in 'THIRD-PARTY-NOTICES.txt', 'sbom.cdx.json') {
+            if (-not (Test-Path "$env:LOCALAPPDATA\Daedalus\licenses\$file")) { throw "$file 이 없습니다" }
+          }
           $ws = "$env:RUNNER_TEMP\시험 폴더"; New-Item -ItemType Directory $ws | Out-Null
           Set-Content "$ws\shop.dbml" "Table users {`n  id int [pk]`n}"
           Set-Content "$ws\old.dbml" "Table posts {`n  title text`n}"
@@ -79,9 +76,102 @@ jobs:
           if (-not $app.WaitForExit(20000)) { throw '화면이 멈추자 창이 닫히지 않습니다' }
           $log = "$env:LOCALAPPDATA\com.daedalus.desktop\logs\daedalus.log"
           if (-not (Select-String -Path $log -Pattern '강제로 종료' -Encoding utf8 -Quiet)) { throw '강제 종료가 오류 기록에 없습니다' }
+      # README의 관리자 안내에 적은 명령과 결과가 맞는지 본다
+      - name: 켜 둔 채 지난 릴리스로 되돌리고, 다시 올리고, 제거
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Daedalus"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Daedalus'
+          $gone = { for ($i = 0; (Test-Path $args) -contains $true; $i++) { if ($i -ge 60) { throw "60초 안에 지워지지 않았습니다: $args" }; Start-Sleep 1 } }
+          $documents = { Get-ChildItem "$env:RUNNER_TEMP\시험 폴더" -Recurse -File | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" } }
+          $before = & $documents
+          foreach ($setup in (Get-Item "$env:RUNNER_TEMP\old\*.exe"), (Get-Item release\*.exe)) {
+            $app = Start-Process "$dir\daedalus.exe" -PassThru
+            node scripts/windows-first-screen.mjs
+            if ($LASTEXITCODE -ne 0) { throw "$($setup.Name) 설치 전 첫 화면이 나오지 않았습니다" }
+            $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$($setup.Name) 설치 종료 코드 $($p.ExitCode)" }
+            if (-not $app.WaitForExit(20000)) { throw '켜져 있던 앱이 닫히지 않았습니다' }
+            $shown = (Get-ItemProperty $key).DisplayVersion
+            if ($shown -ne $setup.VersionInfo.ProductVersion) { throw "$($setup.Name) 설치 뒤 버전이 $shown 입니다" }
+          }
+          powershell -Command 'Start-Process $env:LOCALAPPDATA\Daedalus\uninstall.exe /S -Wait'
+          & $gone $key "$dir\daedalus.exe"
+          if (Compare-Object $before (& $documents)) { throw '작업 폴더의 파일이 바뀌었습니다' }
+          if (-not (Test-Path "$env:APPDATA\com.daedalus.desktop\settings.json")) { throw '제거하면서 설정까지 지웠습니다' }
+          $readme = Get-Content README.md -Raw
+          foreach ($root in 'APPDATA', 'LOCALAPPDATA') {
+            foreach ($name in Get-ChildItem "$([Environment]::GetEnvironmentVariable($root))\com.daedalus.desktop" -Name) {
+              $left = "%$root%\com.daedalus.desktop\$name"
+              if (-not $readme.Contains($left)) { throw "제거한 뒤 남는 $left 이 README에 없습니다" }
+            }
+          }
+          # 다시 깔고, 저장한 것까지 지우는 명령도 해 본다
+          Start-Process (Get-Item release\*.exe) -ArgumentList '/S' -Wait
+          powershell -Command 'Start-Process $env:LOCALAPPDATA\Daedalus\uninstall.exe ''/S /DELETEAPPDATA'' -Wait'
+          & $gone $key "$env:APPDATA\com.daedalus.desktop" "$env:LOCALAPPDATA\com.daedalus.desktop"
+      - name: 무엇을 만들고 무엇을 확인했는지 남기기
+        run: |
+          {
+            echo "### 설치 파일"
+            echo
+            echo "- 커밋: $GITHUB_SHA"
+            (cd release && sha256sum *) | sed -E 's/^([0-9a-f]+) [ *](.+)/- \2: SHA-256 `\1`/'
+            echo "- 이 파일로 확인한 것: 지난 릴리스 위에 설치, 첫 화면, 두 번 켜기, 멈춘 화면 닫기, 지난 릴리스로 되돌리기, 제거"
+            echo "- 만들기 전에 통과한 것: 타입 검사, 프런트엔드와 Rust 시험(Windows, macOS), 알려진 취약점 검사"
+          } >> "$GITHUB_STEP_SUMMARY"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: screenshot
           path: smoke*.png
           if-no-files-found: ignore
+  release:
+    if: github.ref_type == 'tag' # 손으로 돌린 시험 빌드에는 증명을 붙이지 않는다
+    needs: installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: # 쓰기 권한은 내려받은 패키지의 코드가 돌지 않는 이 작업에만 준다
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: release
+      - id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*.exe
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*.exe
+          sbom-path: release/sbom.cdx.json
+      - name: README의 확인 명령이 바뀐 파일을 거절하는지 보고 릴리스 초안 만들기
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          setup=$(ls *-setup.exe)
+          version=${GITHUB_REF_NAME#v}
+          verify() { gh attestation verify "$@" -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/windows.yml"; }
+          verify "$setup"
+          verify "$setup" --predicate-type https://cyclonedx.org/bom
+          (cat "$setup"; printf x) > "$RUNNER_TEMP/changed.exe"
+          if verify "$RUNNER_TEMP/changed.exe"; then echo "::error::1바이트 바뀐 파일이 통과했습니다"; exit 1; fi
+
+          cp "$BUNDLE" "$setup.sigstore.json"
+          sha256sum "$setup" sbom.cdx.json > SHA256SUMS
+          {
+            awk -v title="## [$version]" 'index($0, "## [") == 1 { on = index($0, title) == 1; next } on' ../CHANGELOG.md
+            echo
+            echo "SHA-256: \`$(sha256sum "$setup" | cut -d ' ' -f 1)\`"
+            echo
+            echo "설치하는 법과 받은 파일을 확인하는 법은 [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#windows에-설치하기)에, 만들고 확인한 기록은 [Actions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)에 있습니다."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" * ../CHANGELOG.md --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Daedalus $version" --notes-file "$RUNNER_TEMP/notes.md"
