@@ -90,6 +90,10 @@ function createTable(t: TableSnap, ctx: Ctx): Stmt[] {
 
 export const mysql: Dialect = {
   label: "MySQL",
+  // 인덱스는 MySQL이 새 타입으로 다시 만든다
+  blocksAlter: (constraint, from, to) => constraint !== "key" && changedParts(from, to).type && typeSql(from) !== typeSql(to),
+  foreignKeyUsesIndex: true,
+  namesPerSchema: ["constraint"],
   transaction:
     "MySQL의 DDL은 문마다 확정됩니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. MODIFY COLUMN은 컬럼 정의를 통째로 다시 써서, DBML에 없는 문자셋·정렬·ON UPDATE는 기본값으로 돌아갑니다",
   render(c: Change, ctx: Ctx): Rendered {

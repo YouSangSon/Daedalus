@@ -299,9 +299,12 @@ async function checkPair(dialect, c, pair) {
   const a0 = catalog();
   if (JSON.stringify(a0) === JSON.stringify(b)) throw new Error("기준과 지금의 카탈로그가 같습니다. 추출기가 이 변경을 보지 못합니다");
   must(db.run(c, asIs), "주석 그대로의 마이그레이션 실행");
-  // 주석 그대로 실행해도 지워질 표·컬럼과, 그것에 걸린 인덱스·키·CHECK·외래키는 기준 그대로 남아야 한다
+  // 주석 그대로 실행해도 지워질 표·컬럼과, 그것에 걸린 인덱스·키·CHECK·외래키는 기준 그대로 남아야 한다.
+  // 다른 문을 막는 제약은 먼저 지우는데, 그때는 어느 표의 것인지 경고에 적혀 있어야 한다
   const a1 = new Set(catalog());
-  const lost = heldLines(a0, before, after).filter((l) => !a1.has(l));
+  const released = asIs.split("\n").filter((l) => /^-- \[\d+\] \(지움\) .*를 먼저 지웁니다/.test(l));
+  const warned = (l) => /^[IFK]\|/.test(l) && released.some((w) => w.includes(l.split("|")[1].split(".").pop()));
+  const lost = heldLines(a0, before, after).filter((l) => !a1.has(l) && !warned(l));
   if (lost.length > 0) throw new Error(`주석 그대로 실행했는데 지워질 것에 걸린 줄이 바뀌었습니다\n${lost.join("\n")}`);
   if (asIs.includes("(지원하지 않음)")) return { unsupported: true };
   if (/^-- \[\d+\] \(지원하지 않음\)/m.test(full)) throw new Error("includeDestructive에만 지원하지 않는 변경이 있습니다");

@@ -1,0 +1,5 @@
+Table docs {
+  id int [pk]
+  tenant bigint
+  low int [not null]
+}

@@ -59,6 +59,13 @@ export function pgType(type: string, schema: string | null | undefined, isEnum: 
 }
 const baseType = (c: ColumnSnap) => pgType(c.type, c.typeSchema, c.enum !== undefined);
 
+const INTEGERS = ["smallint", "int2", "smallserial", "serial2", "int", "integer", "int4", "serial", "serial4", "bigint", "int8", "bigserial", "serial8"];
+/** 외래키로 잇고 CHECK에서 견줄 수 있는 타입의 무리. 정수끼리, 글자끼리는 크기가 달라도 된다 */
+function family(c: ColumnSnap) {
+  const type = withoutSize(baseType(c)).toLowerCase();
+  return INTEGERS.includes(type) ? "integer" : ["varchar", "character varying", "text"].includes(type) ? "text" : type;
+}
+
 /** PostgreSQL이 bit로 캐스트해 주는 정수(int4·int8)에서 bit로 바꾸는지. smallint는 캐스트가 없어 오류로 멈춘다 */
 const cutsBits = (from: ColumnSnap, to: ColumnSnap) =>
   splitArray(withoutSize(baseType(to)))[0] === "bit" && ["int", "integer", "int4", "bigint", "int8", "serial", "serial4", "bigserial", "serial8"].includes(splitArray(baseType(from))[0]);
@@ -201,6 +208,9 @@ function alterEnum(from: EnumSnap, to: EnumSnap, ctx: Ctx): Rendered {
 
 export const postgres: Dialect = {
   label: "PostgreSQL",
+  // 인덱스와 CHECK는 PostgreSQL이 새 타입으로 다시 만든다. CHECK는 새 타입에 맞지 않는 식이면 멈춘다
+  blocksAlter: (constraint, from, to) => constraint !== "key" && family(from) !== family(to),
+  namesPerSchema: ["index"],
   transaction:
     "트랜잭션으로 감싸지 않았습니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. enum 값을 더하지 않는 마이그레이션이면 BEGIN·COMMIT으로 감싸 실행할 수 있습니다",
   render(c: Change, ctx: Ctx): Rendered {

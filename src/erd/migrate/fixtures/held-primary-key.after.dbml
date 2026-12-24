@@ -1,0 +1,4 @@
+Table members {
+  user_id int
+  role varchar(20)
+}

@@ -255,10 +255,96 @@ describe("딸린 제약 넓히기", () => {
   });
 
   it("NULL 허용만 바뀌는 컬럼의 키·CHECK는 SQL Server에서만 지우고 다시 만든다", () => {
-    const forAlter = pair("null-on-keyed").diff.changes.filter((c) => c.forAlterColumn);
-    expect(opsOf(forAlter)).toEqual(expect.arrayContaining(["dropIndex", "addIndex", "dropForeignKey", "addForeignKey", "replaceUnnamedChecks"]));
+    const rebuilt = pair("null-on-keyed").diff.changes.filter((c) => c.optional).flatMap((c) => [c, ...(c.again ? [c.again] : [])]);
+    expect(opsOf(rebuilt)).toEqual(expect.arrayContaining(["dropIndex", "addIndex", "dropForeignKey", "addForeignKey", "replaceUnnamedChecks"]));
     expect(sqlOf("null-on-keyed", "mssql")).toMatch(/DROP INDEX|DROP CONSTRAINT/);
     for (const d of ["postgres", "mysql", "oracle"] as const) expect(live(sqlOf("null-on-keyed", d))).not.toMatch(/DROP|ADD (UNIQUE|FOREIGN|CHECK)|CREATE INDEX/);
+  });
+});
+
+// 받은 SQL은 주석을 풀지 않은 채 실행해도 중간에 멈추지 않아야 한다
+describe("주석으로 둔 문과 실행문의 순서", () => {
+  const statements = (sql: string) => sql.split("\n").filter((l) => /DROP|ALTER|MODIFY|CREATE|ADD/.test(l) && !/^-- (\[\d+\] \(|\d+\. |이름을)/.test(l));
+  const live = (sql: string, re = /./) => statements(sql).filter((l) => !l.startsWith("--") && re.test(l));
+  const held = (sql: string, re = /./) => statements(sql).filter((l) => l.startsWith("-- [") && re.test(l));
+
+  // 지우는 표·컬럼에 딸린 제약 가운데 다른 실행문을 막는 것. 이것만 먼저 지우고 경고에 적는다
+  const RELEASED: Record<string, Record<SqlDialect, string[]>> = {
+    // users.id의 타입을 바꾼다. PostgreSQL은 정수끼리면 외래키를 둔 채 바꾼다
+    "held-table-fk": { postgres: [], mysql: ["fk_audit_user"], mssql: ["fk_audit_user"], oracle: ["fk_audit_user"] },
+    // 같은 인덱스의 tenant는 타입을, 같은 CHECK의 low는 NOT NULL을 바꾼다
+    "held-column-key": { postgres: [], mysql: [], mssql: ["ix_docs_tenant_code", "ck_docs_range"], oracle: ["ix_docs_tenant_code"] },
+    // 새 표가 지울 표의 인덱스·외래키·CHECK 이름을 그대로 쓴다. 이름이 스키마에서 하나뿐인 것만 막는다
+    "rename-table-names": { postgres: ["ix_order_user"], mysql: ["fk_order_user", "ck_order_total"], mssql: ["fk_order_user", "ck_order_total"], oracle: ["fk_order_user", "ix_order_user", "ck_order_total"] },
+  };
+  it.each(Object.keys(RELEASED).flatMap((name) => DIALECTS.map((d) => [name, d] as const)))("%s, %s: 실행문을 막는 제약만 먼저 지운다", (name, d) => {
+    const sql = sqlOf(name, d);
+    const dropped = live(sql, /DROP/).map((l) => /\b(?:fk|ix|ck)_\w+/.exec(l)?.[0]);
+    // 이름 없는 기본키와 fk_orders_user는 지웠다가 다시 만드는 쌍이다
+    expect(dropped.filter((n) => n && n !== "fk_orders_user").sort()).toEqual([...RELEASED[name][d]].sort());
+    expect(warningSection(sql).filter((l) => /\(지움\) .*를 먼저 지웁니다/.test(l))).toHaveLength(RELEASED[name][d].length);
+    expect(held(sql, /DROP TABLE|DROP COLUMN/).length).toBeGreaterThan(0);
+  });
+
+  it("PostgreSQL도 외래키로 이을 수 없는 타입으로 바꾸면 외래키를 먼저 지운다", () => {
+    const doc = (type: string, rest: string) => `Table users {\n  id ${type} [pk]\n}\nTable orders {\n  id int [pk]\n  user_id ${type}\n}\nRef fk_o: orders.user_id > users.id\n${rest}`;
+    const log = "Table audit_log {\n  id int [pk]\n  user_id varchar(36)\n}\nRef fk_log: audit_log.user_id > users.id\n";
+    const sql = sqlFrom(doc("varchar(36)", log), doc("uuid", ""), "postgres");
+    expect(live(sql, /fk_/).map((l) => /(DROP|ADD) CONSTRAINT "\w+"/.exec(l)![0])).toEqual(['DROP CONSTRAINT "fk_o"', 'DROP CONSTRAINT "fk_log"', 'ADD CONSTRAINT "fk_o"']);
+  });
+
+  it.each(DIALECTS)("%s: 참조하는 기본키가 바뀌면 지울 표의 외래키를 먼저 지운다", (d) => {
+    const users = (id: string, code: string) => `Table users {\n  id int [${id}]\n  code int [${code}]\n}\n`;
+    const sql = sqlFrom(`${users("pk", "not null")}Table audit_log {\n  id int [pk]\n  user_id int\n}\nRef fk_log: audit_log.user_id > users.id\n`, users("not null", "pk"), d);
+    expect(live(sql, /fk_log/)).toHaveLength(1);
+    expect(held(sql, /DROP TABLE/)).toHaveLength(1);
+  });
+
+  it.each(["postgres", "mysql"] as const)("%s: 타입만 바뀌면 기본키·유니크·인덱스를 다시 만들지 않는다", (d) => {
+    const sql = sqlOf("type-with-keys", d);
+    expect(live(sql, /PRIMARY KEY|INDEX|UNIQUE/)).toEqual([]);
+    expect(live(sql, /TYPE|MODIFY/)).toHaveLength(4);
+  });
+
+  it.each(DIALECTS)("%s: 지울 컬럼이 든 기본키를 없앨 때, 남는 컬럼의 NOT NULL 풀기도 같은 주석이다", (d) => {
+    const sql = sqlOf("held-primary-key", d);
+    expect(live(sql)).toEqual([]);
+    expect(held(sql, /NULL|MODIFY/).length).toBeGreaterThan(0);
+  });
+
+  it("MySQL은 외래키가 쓰는 인덱스를 지울 때 외래키를 지웠다가 다시 만든다", () => {
+    const index = (columns: string, name: string) => `    ${columns} [name: '${name}']\n`;
+    const doc = (...indexes: string[]) => `Table u {\n  id int [pk]\n}\nTable t {\n  id int [pk]\n  u_id int\n  v int\n${indexes.length > 0 ? `  indexes {\n${indexes.join("")}  }\n` : ""}}\nRef fk_u: t.u_id > u.id\n`;
+    const [own, other] = [index("u_id", "ix_u"), index("(u_id, v)", "ix_uv")];
+    expect(live(sqlFrom(doc(own), doc(), "mysql"), /fk_u|ix_u/).map((l) => /(DROP|ADD) \w+/.exec(l)![0])).toEqual(["DROP FOREIGN", "DROP INDEX", "ADD CONSTRAINT"]);
+    // 다른 인덱스가 그 컬럼으로 시작하면 막히지 않는다
+    expect(live(sqlFrom(doc(own, other), doc(other), "mysql"))).toEqual([expect.stringContaining("DROP INDEX `ix_u`")]);
+    expect(live(sqlFrom(doc(own), doc(), "postgres"))).toEqual([expect.stringContaining('DROP INDEX "ix_u"')]);
+  });
+
+  describe("값을 깎아 주석으로 둔 타입 바꾸기", () => {
+    it.each(DIALECTS)("%s: 그 컬럼에 걸린 제약 다시 만들기도 같은 주석이다", (d) => {
+      const doc = (type: string) => `Table p {\n  code ${type} [pk]\n  n int\n  checks {\n    \`code > 0\` [name: 'ck_code']\n  }\n}\nTable c {\n  id int [pk]\n  p_code ${type}\n}\nRef fk_p: c.p_code > p.code\n`;
+      // Oracle은 소수 자릿수를 줄이면 오류로 멈추므로 주석이 아니다
+      const sql = sqlFrom(doc("decimal(12,2)"), doc("int"), d);
+      if (d === "oracle") expect(live(sql, /fk_p/)).toHaveLength(2);
+      else expect(live(sql)).toEqual([]);
+    });
+
+    it.each(["postgres", "mysql", "mssql"] as const)("%s: 새 타입이라야 걸 수 있는 외래키·CHECK도 같은 주석이다", (d) => {
+      const doc = (type: string, rest: string) => `Table p {\n  id int [pk]\n}\nTable c {\n  id int [pk]\n  p_id ${type}\n  other int\n${rest}`;
+      const sql = sqlFrom(doc("decimal(12,2)", "}\n"), doc("int", "  checks {\n    `p_id % 2 = 0` [name: 'ck_even']\n    `other > 0` [name: 'ck_other']\n  }\n}\nRef fk_p: c.p_id > p.id\n"), d);
+      const n = warningNumber(sql, "소수 부분이");
+      for (const name of ["fk_p", "ck_even"]) expect(statements(sql).filter((l) => l.includes(name))).toEqual([expect.stringMatching(new RegExp(`^-- \\[${n}\\] `))]);
+      expect(live(sql)).toEqual([expect.stringContaining("ck_other")]);
+    });
+  });
+
+  it("SQL Server: enum에서 값을 빼 주석이 된 CHECK 묶음이 붙든 컬럼은 고치기도 같은 주석이다", () => {
+    const doc = (values: string, type: string) => `Enum st {\n  a\n${values}}\nTable t {\n  id int [pk]\n  s st\n  n ${type}\n  checks {\n    \`n > 0\`\n  }\n}\n`;
+    const sql = sqlFrom(doc("  b\n", "int"), doc("", "bigint"), "mssql");
+    expect(live(sql)).toEqual([]);
+    expect(held(sql, /ALTER COLUMN \[n\]/)).toHaveLength(1);
   });
 });
 

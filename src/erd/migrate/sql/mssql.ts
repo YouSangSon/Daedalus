@@ -107,10 +107,12 @@ function createTable(t: TableSnap, ctx: Ctx): Stmt[] {
   ];
 }
 
+const retypes = (from: ColumnSnap, to: ColumnSnap) => changedParts(from, to).type && typeSql(from) !== typeSql(to);
+
 function alterColumn(t: TableId, from: ColumnSnap, to: ColumnSnap, ctx: Ctx): Rendered {
   const p = changedParts(from, to);
   if (p.increment) return { stmts: [], unsupported: `SQL Server는 있는 컬럼 ${columnText(t, to.name)}에 IDENTITY를 더하거나 떼지 못합니다` };
-  const retype = p.type && typeSql(from) !== typeSql(to);
+  const retype = retypes(from, to);
   const stmts: Stmt[] = [];
   // 기본값 제약이 걸린 컬럼은 타입을 바꿀 수 없어 지우고 다시 건다
   if (from.default && (p.default || retype)) stmts.push(dropDefault(t, to.name, ctx, 6));
@@ -136,7 +138,8 @@ IF @sql IS NOT NULL EXEC (@sql);`),
 
 export const mssql: Dialect = {
   label: "SQL Server",
-  keysBlockAlterColumn: true,
+  blocksAlter: (_, from, to) => retypes(from, to) || from.notNull !== to.notNull,
+  namesPerSchema: ["constraint"],
   transaction: "트랜잭션으로 감싸지 않았습니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. GO는 sqlcmd·SSMS의 배치 구분자입니다",
   render(c: Change, ctx: Ctx): Rendered {
     switch (c.op) {
