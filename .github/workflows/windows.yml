@@ -82,6 +82,7 @@ jobs:
         run: |
           $dir = "$env:LOCALAPPDATA\Daedalus"
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Daedalus'
+          $gone = { for ($i = 0; (Test-Path $args) -contains $true; $i++) { if ($i -ge 60) { throw "60초 안에 지워지지 않았습니다: $args" }; Start-Sleep 1 } }
           $documents = { Get-ChildItem "$env:RUNNER_TEMP\시험 폴더" -Recurse -File | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" } }
           $before = & $documents
           foreach ($setup in (Get-Item "$env:RUNNER_TEMP\old\*.exe"), (Get-Item release\*.exe)) {
@@ -95,12 +96,20 @@ jobs:
             if ($shown -ne $setup.VersionInfo.ProductVersion) { throw "$($setup.Name) 설치 뒤 버전이 $shown 입니다" }
           }
           powershell -Command 'Start-Process $env:LOCALAPPDATA\Daedalus\uninstall.exe /S -Wait'
-          for ($i = 0; (Test-Path $key) -or (Test-Path "$dir\daedalus.exe"); $i++) {
-            if ($i -ge 60) { throw '60초 안에 제거되지 않았습니다' }
-            Start-Sleep 1
-          }
+          & $gone $key "$dir\daedalus.exe"
           if (Compare-Object $before (& $documents)) { throw '작업 폴더의 파일이 바뀌었습니다' }
           if (-not (Test-Path "$env:APPDATA\com.daedalus.desktop\settings.json")) { throw '제거하면서 설정까지 지웠습니다' }
+          $readme = Get-Content README.md -Raw
+          foreach ($root in 'APPDATA', 'LOCALAPPDATA') {
+            foreach ($name in Get-ChildItem "$([Environment]::GetEnvironmentVariable($root))\com.daedalus.desktop" -Name) {
+              $left = "%$root%\com.daedalus.desktop\$name"
+              if (-not $readme.Contains($left)) { throw "제거한 뒤 남는 $left 이 README에 없습니다" }
+            }
+          }
+          # 다시 깔고, 저장한 것까지 지우는 명령도 해 본다
+          Start-Process (Get-Item release\*.exe) -ArgumentList '/S' -Wait
+          powershell -Command 'Start-Process $env:LOCALAPPDATA\Daedalus\uninstall.exe ''/S /DELETEAPPDATA'' -Wait'
+          & $gone $key "$env:APPDATA\com.daedalus.desktop" "$env:LOCALAPPDATA\com.daedalus.desktop"
       - name: 무엇을 만들고 무엇을 확인했는지 남기기
         run: |
           {

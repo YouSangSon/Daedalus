@@ -14,8 +14,9 @@ it("앱이 연결할 수 있는 주소가 모두 README의 표에 있다", () =>
 });
 
 it("README의 제거 명령을 windows.yml이 그대로 실행한다", () => {
-  const [, command] = /\| 제거 \| `powershell -Command "(.+)"` \|/.exec(readme);
-  expect(workflow).toContain(`powershell -Command '${command}'`);
+  const commands = [...readme.matchAll(/powershell -Command "(.+)"/g)].map(([, command]) => command.replaceAll("'", "''"));
+  expect(commands.length).toBeGreaterThan(0);
+  for (const command of commands) expect(workflow).toContain(`powershell -Command '${command}'`);
 });
 
 it("README와 릴리스가 같은 워크플로로 출처를 확인하고, 그 워크플로가 있다", () => {

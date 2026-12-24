@@ -50,7 +50,7 @@ Mac은 ⌘, Windows는 Ctrl을 씁니다. 앱에서는 왼쪽 위 폴더 이름�
 
 새 버전이 나오면 앱 위쪽에 알림이 뜹니다. 같은 방법으로 받아 실행하면 업데이트됩니다.
 
-[GitHub CLI](https://cli.github.com)가 있으면 이 저장소의 Actions가 만든 파일인지도 확인할 수 있습니다. 해시와 달리, 누가 릴리스 페이지의 파일과 해시를 함께 바꿔도 드러납니다. 0.1.6 다음 버전부터 됩니다.
+[GitHub CLI](https://cli.github.com)에 로그인해 두었으면 이 저장소의 Actions가 만든 파일인지도 확인할 수 있습니다. 해시와 달리, 누가 릴리스 페이지의 파일과 해시를 함께 바꿔도 드러납니다. 0.1.6 다음 버전부터 됩니다.
 
 ```powershell
 gh attestation verify .\Daedalus_<버전>_x64-setup.exe -R YouSangSon/Daedalus --signer-workflow YouSangSon/Daedalus/.github/workflows/windows.yml
@@ -116,7 +116,11 @@ Daedalus는 사용 기록이나 문서를 수집하지 않습니다. 앱 화면�
 
 Mac에서는 `~/Library/Application Support/com.daedalus.desktop`(설정, 이전 버전, 복구본), `~/Library/Logs/com.daedalus.desktop`, `~/Library/WebKit/com.daedalus.desktop`, `~/Library/Caches/com.daedalus.desktop`에 있습니다.
 
-제거해도 이 파일들은 남습니다. 함께 지우려면 제거 명령의 `/S`를 `'/S /DELETEAPPDATA'`로 바꿉니다. 복구본에는 아직 저장하지 못한 내용이 있을 수 있습니다.
+제거해도 이 파일들은 남습니다. 앱을 끄고 폴더를 지우거나, 제거할 때 아래처럼 함께 지웁니다. 복구본에는 아직 저장하지 못한 내용이 있을 수 있습니다.
+
+```
+powershell -Command "Start-Process $env:LOCALAPPDATA\Daedalus\uninstall.exe '/S /DELETEAPPDATA' -Wait"
+```
 
 ## Windows에서 빌드하기
 
