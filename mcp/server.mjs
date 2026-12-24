@@ -70,10 +70,14 @@ async function readBytes(root, rel) {
 async function readDoc(root, rel) {
   const file = await readBytes(root, rel);
   if (!file) throw new Error(`파일이 없습니다: ${rel}`);
+  return { text: decode(file.bytes, rel), version: file.version };
+}
+
+function decode(bytes, name) {
   try {
-    return { text: new TextDecoder("utf-8", { fatal: true }).decode(file.bytes), version: file.version }; // BOM은 떼어 준다
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes); // BOM은 떼어 준다
   } catch {
-    throw new Error(`UTF-8 텍스트 파일이 아닙니다: ${rel}`);
+    throw new Error(`UTF-8 텍스트 파일이 아닙니다: ${name}`);
   }
 }
 
@@ -220,34 +224,62 @@ async function readDbml(root, rel) {
   return (await readDoc(root, rel)).text;
 }
 
-/** Windows는 이름만 주면 작업 폴더의 git.exe를 먼저 찾는다. git.rs처럼 Git for Windows의 기본 설치 위치만 쓴다. */
+// macOS의 /usr/bin/git은 명령줄 도구가 없으면 설치 창을 띄우는 껍데기다
+const GIT_PATHS = [
+  "/opt/homebrew/bin/git",
+  "/usr/local/bin/git",
+  "/Library/Developer/CommandLineTools/usr/bin/git",
+  "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+  ...(process.platform === "darwin" ? [] : ["/usr/bin/git"]),
+];
+
+/**
+ * git.rs처럼 정해진 설치 위치의 git만 쓴다. Windows는 이름만 주면 작업 폴더의 git.exe를 먼저 찾고,
+ * PATH에는 node_modules/.bin처럼 남이 준 프로그램이 든 폴더가 있을 수 있다.
+ */
 export async function gitPath(windows = isWindows, env = process.env) {
-  if (!windows) return "git";
-  for (const [base, rest] of [[env.ProgramFiles, "Git/cmd/git.exe"], [env.LOCALAPPDATA, "Programs/Git/cmd/git.exe"]]) {
-    if (base && (await fs.stat(join(base, rest)).catch(() => null))?.isFile()) return join(base, rest);
-  }
-  throw new Error("git을 찾지 못했습니다. Git for Windows를 기본 위치에 설치해 주세요");
+  const installed = [[env.ProgramFiles, "Git/cmd/git.exe"], [env.LOCALAPPDATA, "Programs/Git/cmd/git.exe"]];
+  const paths = windows ? installed.flatMap(([base, rest]) => (base ? [join(base, rest)] : [])) : GIT_PATHS;
+  for (const path of paths) if ((await fs.stat(path).catch(() => null))?.isFile()) return path;
+  throw new Error(`git을 찾지 못했습니다. 다음 중 한 곳에 있어야 합니다: ${paths.join(", ")}`);
 }
 
-/** 셸 없이, 읽기 명령만 부른다. 환경 변수는 git.rs와 같은 이유로 준다. */
-async function git(root, ...args) {
-  const bin = await gitPath();
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" };
-  const { stdout } = await promisify(execFile)(bin, ["-C", root, ...args], { env, maxBuffer: 10 * 1024 * 1024, windowsHide: true });
-  return stdout;
+// 저장소의 설정보다 앞선다. 남이 준 폴더의 .git/config가 명령을 실행하지 못하게 한다
+const SAFE_CONFIG = ["core.fsmonitor=false", "core.hooksPath=/dev/null", "safe.bareRepository=explicit"].flatMap((set) => ["-c", set]);
+
+/**
+ * 셸 없이, 읽기 명령만 부르고 출력한 바이트를 돌려준다. 이름이 가리키는 것이 없으면(rev-parse --quiet) null.
+ * 물려받은 GIT_DIR 등은 다른 저장소를 읽게 하므로 지운다. 더하는 환경 변수는 git.rs와 같고, LC_ALL은 오류 문구를 영어로 고정한다.
+ */
+export async function git(root, args, bin = gitPath(), timeout = 10_000) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  Object.assign(env, { LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" });
+  const options = { env, timeout, killSignal: "SIGKILL", maxBuffer: 10 * 1024 * 1024, encoding: "buffer", windowsHide: true };
+  const program = await bin;
+  try {
+    return (await promisify(execFile)(program, [...SAFE_CONFIG, "-C", root, ...args], options)).stdout;
+  } catch (e) {
+    const said = String(e.stderr).trim();
+    if (e.code === 1 && !said) return null;
+    if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new Error("파일이 너무 큽니다. Git 커밋에서는 10MB까지 읽을 수 있습니다");
+    if (e.killed) throw new Error(`git이 ${timeout / 1000}초 안에 끝나지 않아 멈췄습니다. 디스크나 네트워크 드라이브가 느린지 확인해 주세요`);
+    if (said.includes("not a git repository")) throw new Error("Git 저장소가 아닙니다. 다른 .dbml 파일을 base_path로 주면 비교할 수 있습니다");
+    const reason = /^fatal: .*/m.exec(said)?.[0] ?? (said || e.message);
+    if (said.includes("dubious ownership")) throw new Error(`Git이 저장소를 열지 않았습니다. 소유자가 지금 사용자와 달라서입니다. 믿을 수 있는 저장소인지 사용자에게 물어보세요. 믿는다면 사용자가 Git의 safe.directory에 더해야 합니다 (${reason})`);
+    throw new Error(`git 오류: ${reason}`);
+  }
 }
 
 async function migrationBase(root, { path, base_commit, base_path }) {
   if ((base_commit === undefined) === (base_path === undefined)) throw new Error("base_commit과 base_path 중 하나만 주세요");
   if (base_path !== undefined) return { text: await readDbml(root, base_path), label: base_path };
   if (!/^[\w][\w./~^@{}-]*$/.test(base_commit)) throw new Error(`커밋 이름이 아닙니다: ${base_commit}`);
-  await gitPath();
-  const hash = (await git(root, "rev-parse", "--verify", "--quiet", `${base_commit}^{commit}`).catch(() => "")).trim();
-  if (!hash) throw new Error(`커밋을 찾지 못했습니다: ${base_commit}`);
-  const text = await git(root, "cat-file", "blob", `${hash}:./${path}`).catch(() => {
-    throw new Error(`${base_commit}에는 ${path}가 없습니다`);
-  });
-  return { text: text.replace(/^\uFEFF/, ""), label: `Git 커밋 ${hash}` };
+  const hashOf = async (name) => (await git(root, ["rev-parse", "--verify", "--quiet", name]))?.toString().trim();
+  const commit = await hashOf(`${base_commit}^{commit}`);
+  if (!commit) throw new Error(`커밋을 찾지 못했습니다: ${base_commit}`);
+  const blob = await hashOf(`${commit}:./${path}`);
+  if (!blob) throw new Error(`${base_commit}에는 ${path}가 없습니다`);
+  return { text: decode(await git(root, ["cat-file", "blob", blob]), `${base_commit}의 ${path}`), label: `Git 커밋 ${commit}` };
 }
 
 const string = (description, more) => ({ type: "string", description, ...more });
