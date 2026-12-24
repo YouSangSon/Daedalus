@@ -3,6 +3,7 @@
 import type { Change } from "../diff.ts";
 import type { ColumnSnap, ForeignKeySnap, IndexSnap, TableId, TableSnap } from "../snapshot.ts";
 import { changedParts, columnText, defaultSql, narrows, showsSchema, type Ctx, type Dialect, type Rendered, type Stmt } from "./dialect.ts";
+import { lossOf } from "./loss.ts";
 
 const ENCODE: Record<string, string> = { "\\": "\\\\", "'": "''", "\0": "\\0", "\b": "\\b", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\x1a": "\\Z" };
 const quote = (s: string) => `'${s.replace(/[\\\0\b\n\r\t\x1a']/g, (c) => ENCODE[c])}'`;
@@ -89,6 +90,10 @@ function createTable(t: TableSnap, ctx: Ctx): Stmt[] {
 
 export const mysql: Dialect = {
   label: "MySQL",
+  // 인덱스는 MySQL이 새 타입으로 다시 만든다
+  blocksAlter: (constraint, from, to) => constraint !== "key" && changedParts(from, to).type && typeSql(from) !== typeSql(to),
+  foreignKeyUsesIndex: true,
+  namesPerSchema: ["constraint"],
   transaction:
     "MySQL의 DDL은 문마다 확정됩니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. MODIFY COLUMN은 컬럼 정의를 통째로 다시 써서, DBML에 없는 문자셋·정렬·ON UPDATE는 기본값으로 돌아갑니다",
   render(c: Change, ctx: Ctx): Rendered {
@@ -169,6 +174,7 @@ export const mysql: Dialect = {
         return { stmts: [] };
     }
   },
+  loss: (from, to) => lossOf("mysql", typeSql(from), typeSql(to)),
   rename(h, ctx) {
     return h.kind === "column"
       ? `ALTER TABLE ${table(h.table!, ctx)} RENAME COLUMN ${q(h.from)} TO ${q(h.to)};`

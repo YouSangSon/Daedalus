@@ -30,10 +30,14 @@ export interface Ctx {
 }
 export interface Dialect {
   label: string;
-  keysBlockAlterColumn?: boolean; // 키·CHECK가 걸린 컬럼은 ALTER COLUMN 하지 못한다(SQL Server). forAlterColumn 변경을 쓴다
+  /** 제약이 걸린 채로는 컬럼을 이렇게 고치지 못하는지. key는 기본키·유니크·인덱스다. 고치는 동안 제약을 지워 둔다 (sql/plan.ts) */
+  blocksAlter(constraint: "foreignKey" | "key" | "check", from: ColumnSnap, to: ColumnSnap): boolean;
+  foreignKeyUsesIndex?: true; // 외래키가 기대는 인덱스를 지우지 못한다
+  namesPerSchema: ("index" | "constraint")[]; // 다른 표와도 겹칠 수 없는 이름. 나머지는 표 안에서만 하나면 된다
   transaction: string; // 머리말의 트랜잭션 안내
   firstLine?: (sql: string) => string | undefined; // 결과 맨 앞, 머리말보다 먼저 둘 줄
   render(change: Change, ctx: Ctx): Rendered;
+  loss(from: ColumnSnap, to: ColumnSnap): string | undefined; // 타입을 바꿀 때 오류 없이 사라지는 것
   rename(hint: RenameHint, ctx: Ctx): string;
 }
 
@@ -86,4 +90,22 @@ export function enumNarrowing(t: TableId, from: EnumCheck[], to: EnumCheck[]): W
     kind: "drop",
     text: `${narrowed.map((e) => columnText(t, e.column)).join(", ")}의 enum에서 값을 뺍니다. 빠진 값을 쓰는 행이 있으면 CHECK를 다시 걸 때 실패합니다. 같은 표의 이름 없는 CHECK 바꾸기도 함께 주석입니다`,
   };
+}
+
+/** 제약·인덱스 지우기를 부르는 말 */
+export function constraintText(c: Change): string {
+  switch (c.op) {
+    case "dropForeignKey":
+      return `외래키 ${tableText(c.fk.table)}(${c.fk.columns.join(", ")}) → ${tableText(c.fk.refTable)}(${c.fk.refColumns.join(", ")})`;
+    case "dropPrimaryKey":
+      return `기본키 ${tableText(c.table)}(${c.columns.join(", ")})`;
+    case "dropIndex":
+      return `${c.index.unique ? "유니크" : "인덱스"} ${tableText(c.table)}(${c.index.columns.map((x) => x.value).join(", ")})`;
+    case "dropCheck":
+      return `${tableText(c.table)}의 CHECK ${c.check.name}`;
+    case "replaceUnnamedChecks":
+      return `${tableText(c.table)}의 이름 없는 CHECK`;
+    default:
+      return "";
+  }
 }

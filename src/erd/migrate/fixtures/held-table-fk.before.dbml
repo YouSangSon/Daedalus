@@ -1,0 +1,17 @@
+Table users {
+  id int [pk]
+  name varchar(50)
+}
+
+Table orders {
+  id int [pk]
+  user_id int
+}
+
+Table audit_log {
+  id int [pk]
+  user_id int
+}
+
+Ref fk_orders_user: orders.user_id > users.id
+Ref fk_audit_user: audit_log.user_id > users.id

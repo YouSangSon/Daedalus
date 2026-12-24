@@ -1,6 +1,7 @@
 import { Parser } from "@dbml/core";
 import { buildMigration } from ".";
 import { describe, expect, it } from "vitest";
+import { dbmlToSql } from "../sqlCore";
 import { diffSchemas, mentions, type Change } from "./diff";
 import { snapshot, type NormalizedModel } from "./snapshot";
 import { migrationSql, type SqlDialect } from "./sql/index";
@@ -116,6 +117,79 @@ describe("변경 목록", () => {
   });
 });
 
+describe("이름이 같은 외래키", () => {
+  const tables = ["users", "orders", "invoices"].map((t) => `Table ${t} {\n  id int [pk]\n  user_id int\n}\n`).join("");
+  const refs = (orders: string | null, invoices: string | null) =>
+    tables + [["orders", orders], ["invoices", invoices]].map(([t, set]) => (set === null ? "" : `Ref fk_user: ${t}.user_id > users.id${set}\n`)).join("");
+  const both = refs("", "");
+  const statements = (sql: string, re: RegExp) => live(sql).split("\n").filter((l) => re.test(l));
+
+  it.each(DIALECTS)("%s: 표가 다르면 서로 다른 외래키다", (d) => {
+    expect(statements(sqlFrom(tables, both, d), /ADD CONSTRAINT/)).toHaveLength(2);
+    expect(statements(sqlFrom(both, tables, d), /DROP (CONSTRAINT|FOREIGN KEY)/)).toHaveLength(2);
+    const drop = statements(sqlFrom(both, refs(null, ""), d), /DROP (CONSTRAINT|FOREIGN KEY)|ADD CONSTRAINT/);
+    expect(drop).toHaveLength(1);
+    expect(drop[0]).toMatch(/orders.*DROP/);
+    const cascade = statements(sqlFrom(both, refs(" [delete: cascade]", ""), d), /DROP (CONSTRAINT|FOREIGN KEY)|ADD CONSTRAINT/);
+    expect(cascade).toEqual([expect.stringMatching(/orders.*DROP/), expect.stringMatching(/orders.*ADD CONSTRAINT.*ON DELETE CASCADE/)]);
+  });
+});
+
+// 스키마를 비교하는 쪽이 어떤 속성을 통째로 놓치면 "바뀐 것이 없습니다"가 나온다. 내보내기와 견주어 그런 구멍을 찾는다
+describe("한 줄씩 지운 문서", () => {
+  const DOC = `Enum st {
+  a
+  b
+}
+Table users [note: '표'] {
+  id int [pk, increment]
+  code varchar(10) [unique, not null, default: 'x', note: '메모']
+  s st [not null, default: 'a']
+  age int [check: \`age > 0\`]
+}
+Table orders {
+  id int [pk]
+  user_id int [not null]
+  invoice_id int
+  indexes {
+    user_id [name: 'ix_user']
+    (user_id, invoice_id) [unique]
+  }
+  checks {
+    \`id > 0\` [name: 'ck_id']
+    \`id < 100\`
+  }
+}
+Table invoices {
+  id int [pk]
+  user_id int
+}
+Ref fk_user: orders.user_id > users.id [delete: cascade, update: cascade]
+Ref fk_user: invoices.user_id > users.id
+Ref: orders.invoice_id > invoices.id
+`;
+  /** 줄 하나, 또는 대괄호 안의 설정 하나를 뺀 문서들 */
+  const variants = DOC.split("\n").flatMap((line, i, all) => {
+    const put = (x: string[]) => [...all.slice(0, i), ...x, ...all.slice(i + 1)].join("\n");
+    const settings = /\[(.*)\]/.exec(line)?.[1].split(", ") ?? [];
+    const rest = (s: string) => settings.filter((x) => x !== s).join(", ");
+    return [{ what: line, text: put([]) }, ...settings.map((s) => ({ what: `${line} - ${s}`, text: put([line.replace(/ \[.*\]/, rest(s) && ` [${rest(s)}]`)]) }))];
+  });
+  const lines = (sql: string) => JSON.stringify(sql.split("\n").map((l) => l.replace(/,$/, "")).sort());
+
+  it.each(DIALECTS)("%s: 내보낸 SQL이 달라지면 마이그레이션도 비어 있지 않다", async (d) => {
+    const full = lines(await dbmlToSql(DOC, d));
+    let compared = 0;
+    for (const { what, text } of variants) {
+      const sql = await dbmlToSql(text, d).catch(() => null); // 중괄호 줄처럼 빼면 문서가 깨지는 줄
+      if (sql === null || lines(sql) === full) continue;
+      compared++;
+      for (const out of [sqlFrom(DOC, text, d), sqlFrom(text, DOC, d)]) expect(out, what).not.toContain("바뀐 것이 없습니다");
+    }
+    expect(compared).toBeGreaterThan(25);
+  });
+});
+
 describe("RENAME 후보", () => {
   it("같은 타입의 사라진 것과 생긴 것이 하나씩이면 후보로 알린다", () => {
     expect(pair("rename").diff.renames).toEqual([
@@ -181,10 +255,96 @@ describe("딸린 제약 넓히기", () => {
   });
 
   it("NULL 허용만 바뀌는 컬럼의 키·CHECK는 SQL Server에서만 지우고 다시 만든다", () => {
-    const forAlter = pair("null-on-keyed").diff.changes.filter((c) => c.forAlterColumn);
-    expect(opsOf(forAlter)).toEqual(expect.arrayContaining(["dropIndex", "addIndex", "dropForeignKey", "addForeignKey", "replaceUnnamedChecks"]));
+    const rebuilt = pair("null-on-keyed").diff.changes.filter((c) => c.optional).flatMap((c) => [c, ...(c.again ? [c.again] : [])]);
+    expect(opsOf(rebuilt)).toEqual(expect.arrayContaining(["dropIndex", "addIndex", "dropForeignKey", "addForeignKey", "replaceUnnamedChecks"]));
     expect(sqlOf("null-on-keyed", "mssql")).toMatch(/DROP INDEX|DROP CONSTRAINT/);
     for (const d of ["postgres", "mysql", "oracle"] as const) expect(live(sqlOf("null-on-keyed", d))).not.toMatch(/DROP|ADD (UNIQUE|FOREIGN|CHECK)|CREATE INDEX/);
+  });
+});
+
+// 받은 SQL은 주석을 풀지 않은 채 실행해도 중간에 멈추지 않아야 한다
+describe("주석으로 둔 문과 실행문의 순서", () => {
+  const statements = (sql: string) => sql.split("\n").filter((l) => /DROP|ALTER|MODIFY|CREATE|ADD/.test(l) && !/^-- (\[\d+\] \(|\d+\. |이름을)/.test(l));
+  const live = (sql: string, re = /./) => statements(sql).filter((l) => !l.startsWith("--") && re.test(l));
+  const held = (sql: string, re = /./) => statements(sql).filter((l) => l.startsWith("-- [") && re.test(l));
+
+  // 지우는 표·컬럼에 딸린 제약 가운데 다른 실행문을 막는 것. 이것만 먼저 지우고 경고에 적는다
+  const RELEASED: Record<string, Record<SqlDialect, string[]>> = {
+    // users.id의 타입을 바꾼다. PostgreSQL은 정수끼리면 외래키를 둔 채 바꾼다
+    "held-table-fk": { postgres: [], mysql: ["fk_audit_user"], mssql: ["fk_audit_user"], oracle: ["fk_audit_user"] },
+    // 같은 인덱스의 tenant는 타입을, 같은 CHECK의 low는 NOT NULL을 바꾼다
+    "held-column-key": { postgres: [], mysql: [], mssql: ["ix_docs_tenant_code", "ck_docs_range"], oracle: ["ix_docs_tenant_code"] },
+    // 새 표가 지울 표의 인덱스·외래키·CHECK 이름을 그대로 쓴다. 이름이 스키마에서 하나뿐인 것만 막는다
+    "rename-table-names": { postgres: ["ix_order_user"], mysql: ["fk_order_user", "ck_order_total"], mssql: ["fk_order_user", "ck_order_total"], oracle: ["fk_order_user", "ix_order_user", "ck_order_total"] },
+  };
+  it.each(Object.keys(RELEASED).flatMap((name) => DIALECTS.map((d) => [name, d] as const)))("%s, %s: 실행문을 막는 제약만 먼저 지운다", (name, d) => {
+    const sql = sqlOf(name, d);
+    const dropped = live(sql, /DROP/).map((l) => /\b(?:fk|ix|ck)_\w+/.exec(l)?.[0]);
+    // 이름 없는 기본키와 fk_orders_user는 지웠다가 다시 만드는 쌍이다
+    expect(dropped.filter((n) => n && n !== "fk_orders_user").sort()).toEqual([...RELEASED[name][d]].sort());
+    expect(warningSection(sql).filter((l) => /\(지움\) .*를 먼저 지웁니다/.test(l))).toHaveLength(RELEASED[name][d].length);
+    expect(held(sql, /DROP TABLE|DROP COLUMN/).length).toBeGreaterThan(0);
+  });
+
+  it("PostgreSQL도 외래키로 이을 수 없는 타입으로 바꾸면 외래키를 먼저 지운다", () => {
+    const doc = (type: string, rest: string) => `Table users {\n  id ${type} [pk]\n}\nTable orders {\n  id int [pk]\n  user_id ${type}\n}\nRef fk_o: orders.user_id > users.id\n${rest}`;
+    const log = "Table audit_log {\n  id int [pk]\n  user_id varchar(36)\n}\nRef fk_log: audit_log.user_id > users.id\n";
+    const sql = sqlFrom(doc("varchar(36)", log), doc("uuid", ""), "postgres");
+    expect(live(sql, /fk_/).map((l) => /(DROP|ADD) CONSTRAINT "\w+"/.exec(l)![0])).toEqual(['DROP CONSTRAINT "fk_o"', 'DROP CONSTRAINT "fk_log"', 'ADD CONSTRAINT "fk_o"']);
+  });
+
+  it.each(DIALECTS)("%s: 참조하는 기본키가 바뀌면 지울 표의 외래키를 먼저 지운다", (d) => {
+    const users = (id: string, code: string) => `Table users {\n  id int [${id}]\n  code int [${code}]\n}\n`;
+    const sql = sqlFrom(`${users("pk", "not null")}Table audit_log {\n  id int [pk]\n  user_id int\n}\nRef fk_log: audit_log.user_id > users.id\n`, users("not null", "pk"), d);
+    expect(live(sql, /fk_log/)).toHaveLength(1);
+    expect(held(sql, /DROP TABLE/)).toHaveLength(1);
+  });
+
+  it.each(["postgres", "mysql"] as const)("%s: 타입만 바뀌면 기본키·유니크·인덱스를 다시 만들지 않는다", (d) => {
+    const sql = sqlOf("type-with-keys", d);
+    expect(live(sql, /PRIMARY KEY|INDEX|UNIQUE/)).toEqual([]);
+    expect(live(sql, /TYPE|MODIFY/)).toHaveLength(4);
+  });
+
+  it.each(DIALECTS)("%s: 지울 컬럼이 든 기본키를 없앨 때, 남는 컬럼의 NOT NULL 풀기도 같은 주석이다", (d) => {
+    const sql = sqlOf("held-primary-key", d);
+    expect(live(sql)).toEqual([]);
+    expect(held(sql, /NULL|MODIFY/).length).toBeGreaterThan(0);
+  });
+
+  it("MySQL은 외래키가 쓰는 인덱스를 지울 때 외래키를 지웠다가 다시 만든다", () => {
+    const index = (columns: string, name: string) => `    ${columns} [name: '${name}']\n`;
+    const doc = (...indexes: string[]) => `Table u {\n  id int [pk]\n}\nTable t {\n  id int [pk]\n  u_id int\n  v int\n${indexes.length > 0 ? `  indexes {\n${indexes.join("")}  }\n` : ""}}\nRef fk_u: t.u_id > u.id\n`;
+    const [own, other] = [index("u_id", "ix_u"), index("(u_id, v)", "ix_uv")];
+    expect(live(sqlFrom(doc(own), doc(), "mysql"), /fk_u|ix_u/).map((l) => /(DROP|ADD) \w+/.exec(l)![0])).toEqual(["DROP FOREIGN", "DROP INDEX", "ADD CONSTRAINT"]);
+    // 다른 인덱스가 그 컬럼으로 시작하면 막히지 않는다
+    expect(live(sqlFrom(doc(own, other), doc(other), "mysql"))).toEqual([expect.stringContaining("DROP INDEX `ix_u`")]);
+    expect(live(sqlFrom(doc(own), doc(), "postgres"))).toEqual([expect.stringContaining('DROP INDEX "ix_u"')]);
+  });
+
+  describe("값을 깎아 주석으로 둔 타입 바꾸기", () => {
+    it.each(DIALECTS)("%s: 그 컬럼에 걸린 제약 다시 만들기도 같은 주석이다", (d) => {
+      const doc = (type: string) => `Table p {\n  code ${type} [pk]\n  n int\n  checks {\n    \`code > 0\` [name: 'ck_code']\n  }\n}\nTable c {\n  id int [pk]\n  p_code ${type}\n}\nRef fk_p: c.p_code > p.code\n`;
+      // Oracle은 소수 자릿수를 줄이면 오류로 멈추므로 주석이 아니다
+      const sql = sqlFrom(doc("decimal(12,2)"), doc("int"), d);
+      if (d === "oracle") expect(live(sql, /fk_p/)).toHaveLength(2);
+      else expect(live(sql)).toEqual([]);
+    });
+
+    it.each(["postgres", "mysql", "mssql"] as const)("%s: 새 타입이라야 걸 수 있는 외래키·CHECK도 같은 주석이다", (d) => {
+      const doc = (type: string, rest: string) => `Table p {\n  id int [pk]\n}\nTable c {\n  id int [pk]\n  p_id ${type}\n  other int\n${rest}`;
+      const sql = sqlFrom(doc("decimal(12,2)", "}\n"), doc("int", "  checks {\n    `p_id % 2 = 0` [name: 'ck_even']\n    `other > 0` [name: 'ck_other']\n  }\n}\nRef fk_p: c.p_id > p.id\n"), d);
+      const n = warningNumber(sql, "소수 부분이");
+      for (const name of ["fk_p", "ck_even"]) expect(statements(sql).filter((l) => l.includes(name))).toEqual([expect.stringMatching(new RegExp(`^-- \\[${n}\\] `))]);
+      expect(live(sql)).toEqual([expect.stringContaining("ck_other")]);
+    });
+  });
+
+  it("SQL Server: enum에서 값을 빼 주석이 된 CHECK 묶음이 붙든 컬럼은 고치기도 같은 주석이다", () => {
+    const doc = (values: string, type: string) => `Enum st {\n  a\n${values}}\nTable t {\n  id int [pk]\n  s st\n  n ${type}\n  checks {\n    \`n > 0\`\n  }\n}\n`;
+    const sql = sqlFrom(doc("  b\n", "int"), doc("", "bigint"), "mssql");
+    expect(live(sql)).toEqual([]);
+    expect(held(sql, /ALTER COLUMN \[n\]/)).toHaveLength(1);
   });
 });
 
@@ -314,6 +474,93 @@ describe("PostgreSQL 타입 바꾸기", () => {
     expect(bodyLines(sql, 'COLUMN "s"').length).toBeGreaterThan(1);
     expect(bodyLines(sql, 'COLUMN "s"').every((l) => l.startsWith(`-- [${n}] `))).toBe(true);
     expect(live(sqlFrom(before, after, "postgres", true))).toContain(`TYPE ${to} USING "s"::${to};`);
+  });
+});
+
+// PostgreSQL 16과 MariaDB 10.5에서 값이 든 표에 실행해 본 짝이다. SQL Server와 Oracle은 공식 문서의 변환 규칙을 따른다
+describe("값을 깎는 타입 바꾸기", () => {
+  const t = (type: string) => `Table t {\n  id int [pk]\n  c ${type.includes(" ") ? `"${type}"` : type}\n}\n`;
+  const change = /ALTER COLUMN .c. |MODIFY COLUMN .c. |MODIFY \(.c. /;
+
+  it.each([
+    ["postgres", "timestamp", "date", "시각"],
+    ["postgres", "timestamp", "time", "날짜"],
+    ["postgres", "timestamptz", "timestamp", "시간대"],
+    ["postgres", "timestamp with time zone", "timestamp without time zone", "시간대"],
+    ["postgres", "timestamptz", "date", "시각·시간대"],
+    ["postgres", "timestamp(6)", "timestamp(0)", "초 아래"],
+    ["postgres", "timestamp[]", "date[]", "시각"],
+    ["postgres", "interval", "time", "날짜"],
+    ["postgres", "double precision", "int", "소수"],
+    ["postgres", "numeric(12,4)", "int", "소수"],
+    ["postgres", "numeric(12,4)", "numeric(12,2)", "소수"],
+    ["postgres", "numeric", "decimal(10,2)", "소수"],
+    ["postgres", "float8", "real", "어림값"],
+    ["postgres", "bigint", "double precision", "어림값"],
+    ["postgres", "int", "boolean", "0이 아닌"],
+    ["mysql", "datetime", "date", "시각"],
+    ["mysql", "timestamp", "date", "시각"],
+    ["mysql", "datetime", "time", "날짜"],
+    ["mysql", "datetime(6)", "datetime", "초 아래"],
+    ["mysql", "double", "int", "소수"],
+    ["mysql", "decimal(12,4)", "int", "소수"],
+    ["mysql", "double", "float", "어림값"],
+    ["mysql", "int unsigned", "float", "어림값"],
+    ["mssql", "nvarchar(50)", "varchar(50)", "?로"],
+    ["mssql", "varchar", "varchar(50)", "?로"], // 길이 없는 varchar는 nvarchar(255)로 만든다
+    ["mssql", "datetime2", "date", "시각"],
+    ["mssql", "datetimeoffset", "datetime2", "시간대"],
+    ["mssql", "datetime2", "datetime", "초 아래"],
+    ["mssql", "datetime", "smalldatetime", "분까지만"],
+    ["mssql", "float", "int", "소수"],
+    ["mssql", "money", "int", "소수"],
+    ["mssql", "int", "bit", "0이 아닌"],
+    ["oracle", "TIMESTAMP", "DATE", "초 아래"],
+    ["oracle", "timestamp(3) with local time zone", "date", "초 아래"],
+  ] as const)("%s: %s → %s는 번호 주석이고 무엇이 사라지는지(%s) 알린다", (d, from, to, what) => {
+    const sql = sqlFrom(t(from), t(to), d);
+    const n = warningNumber(sql, what);
+    expect(warningSection(sql)[n]).toMatch(/\(지움\) t\.c의 타입을 .* 아래 \[\d+\] 주석을 풀어야 실행됩니다\.$/);
+    expect(live(sql).trim()).toBe("");
+    expect(bodyLines(sql, "c").filter((l) => change.test(l))).toEqual([expect.stringMatching(new RegExp(`^-- \\[${n}\\] `))]);
+    expect(live(sqlFrom(t(from), t(to), d, true))).toMatch(change);
+  });
+
+  it.each([
+    ["postgres", "int", "bigint"],
+    ["postgres", "varchar(20)", "varchar(100)"],
+    ["postgres", "varchar(100)", "varchar(20)"], // 넘치는 값에서 멈춘다
+    ["postgres", "date", "timestamp"],
+    ["postgres", "timestamp(0)", "timestamp"],
+    ["postgres", "int", "numeric(12,2)"],
+    ["postgres", "smallint", "real"],
+    ["postgres", "real", "double precision"],
+    ["postgres", "jsonb", "json"],
+    ["postgres", "bigint", "boolean"], // 캐스트가 없어 멈춘다
+    ["mysql", "int", "bigint"],
+    ["mysql", "date", "datetime"],
+    ["mysql", "decimal(10,2)", "decimal(12,4)"],
+    ["mysql", "int", "boolean"], // tinyint(1)이라 넘치는 값에서 멈춘다
+    ["mssql", "varchar(50)", "nvarchar(50)"],
+    ["mssql", "date", "smalldatetime"],
+    ["mssql", "datetime", "datetime2"],
+    ["mssql", "xml", "nvarchar(max)"],
+    ["oracle", "DATE", "TIMESTAMP"],
+    ["oracle", "TIMESTAMP(0)", "DATE"],
+    ["oracle", "NUMBER(12,4)", "NUMBER(12,2)"], // ORA-01440으로 멈춘다
+  ] as const)("%s: %s → %s는 그대로 실행한다", (d, from, to) => {
+    const sql = sqlFrom(t(from), t(to), d);
+    expect(live(sql)).toMatch(change);
+    expect(sql).not.toContain("(지움)");
+  });
+
+  it.each(DIALECTS)("%s: 같은 컬럼의 기본값·NOT NULL은 함께 주석이다", (d) => {
+    const [from, to] = d === "oracle" ? ["TIMESTAMP", "DATE"] : ["datetime2", "date"].map((x) => (d === "mssql" ? x : x.replace("datetime2", "timestamp")));
+    const doc = (type: string, rest: string) => `Table t {\n  id int [pk]\n  c ${type}${rest}\n}\n`;
+    const sql = sqlFrom(doc(from, ""), doc(to, " [not null, default: `CURRENT_DATE`]"), d);
+    expect(live(sql).trim()).toBe("");
+    expect(sql).toMatch(/^-- \[1\] .*NOT NULL/m);
+    expect(sql).toMatch(/^-- \[1\] .*DEFAULT/m);
   });
 });
 

@@ -1,0 +1,15 @@
+Table docs {
+  id int [pk]
+  tenant int
+  code int
+  low int
+  high int
+
+  indexes {
+    (tenant, code) [name: 'ix_docs_tenant_code']
+  }
+
+  checks {
+    `low <= high` [name: 'ck_docs_range']
+  }
+}

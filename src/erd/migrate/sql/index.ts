@@ -1,10 +1,11 @@
 // 변경 목록을 방언의 SQL 문서로 쓴다 (DESIGN 26.4 "출력 순서"). 머리말, 번호 붙인 경고, 단계별 본문 순서다.
 import type { Change, RenameHint } from "../diff.ts";
 import type { SchemaSnap } from "../snapshot.ts";
-import { changedParts, columnText, dropKey, riskTypeKey, tableText, type Ctx, type Dialect, type Stmt, type Warning } from "./dialect.ts";
+import { changedParts, columnText, constraintText, dropKey, riskTypeKey, tableText, type Ctx, type Dialect, type Stmt, type Warning } from "./dialect.ts";
 import { mssql } from "./mssql.ts";
 import { mysql } from "./mysql.ts";
 import { oracle } from "./oracle.ts";
+import { plan } from "./plan.ts";
 import { postgres } from "./postgres.ts";
 
 export type SqlDialect = "postgres" | "mysql" | "mssql" | "oracle";
@@ -60,6 +61,12 @@ function commonWarnings(c: Change): Warning[] {
   }
 }
 
+/** 오류 없이 값을 깎는 타입 바꾸기의 경고. 공통 타입 경고(넘으면 실패)와 같은 키로 그 경고를 대신한다 */
+function lossWarning(c: Change, dialect: Dialect): Warning | undefined {
+  const lost = c.op === "alterColumn" && changedParts(c.from, c.to).type && dialect.loss(c.from, c.to);
+  return lost ? { key: riskTypeKey(c.table, c.to.name), kind: "drop", text: `${columnText(c.table, c.to.name)}의 타입을 ${c.from.type}에서 ${c.to.type}로 바꿉니다. ${lost}` } : undefined;
+}
+
 // 경로·커밋 메시지·식의 줄바꿈이 주석을 끝내지 않게 한다. PostgreSQL은 \r 하나로도 -- 주석을 끝낸다
 const oneLine = (s: string) => s.replace(/[\r\n\u2028\u2029]+/g, " ");
 const commentOut = (sql: string, n: number) =>
@@ -95,22 +102,36 @@ export function migrationSql(
   const addWarning = (w: Warning) => {
     if (!warnings.some((x) => x.key === w.key)) warnings.push(w);
   };
+  const renders = new Map(diff.changes.map((c) => [c, dialect.render(c, ctx)]));
+  // 스스로 주석인 변경의 번호 키
+  const own = new Map(
+    diff.changes.map((c) => {
+      const rendered = renders.get(c)!.stmts.find((s) => s.hold)?.hold;
+      return [c, rendered ?? (c.becauseOf ? dropKey(c.becauseOf) : c.op === "dropTable" || c.op === "dropColumn" ? commonWarnings(c)[0].key : lossWarning(c, dialect)?.key)];
+    }),
+  );
+  const holds = plan(diff.changes, own, dialect);
   for (const c of diff.changes) {
-    if (c.forAlterColumn && !dialect.keysBlockAlterColumn) continue;
-    if (c.unsupported) {
-      addWarning({ key: `unsupported:${warnings.length}`, kind: "unsupported", text: c.unsupported });
+    if (!holds.has(c)) continue;
+    const r = renders.get(c)!;
+    const reason = c.unsupported ?? r.unsupported;
+    if (reason) {
+      addWarning({ key: `unsupported:${warnings.length}`, kind: "unsupported", text: reason });
       continue;
     }
-    const r = dialect.render(c, ctx);
-    if (r.unsupported) {
-      addWarning({ key: `unsupported:${warnings.length}`, kind: "unsupported", text: r.unsupported });
-      continue;
-    }
+    if (own.get(c) !== undefined && holds.get(c) === undefined)
+      addWarning({
+        key: `released:${constraintText(c)}`,
+        kind: "drop",
+        text: `${constraintText(c)}를 먼저 지웁니다. 이것을 쓰는 표·컬럼 지우기는 주석으로 두었지만, 이것이 남아 있으면 다른 문이 실패합니다. 데이터는 그대로입니다`,
+      });
     // 방언의 경고가 먼저다. 같은 키의 공통 경고를 대신할 수 있다
+    const lost = lossWarning(c, dialect);
+    if (lost) addWarning(lost);
     r.warnings?.forEach(addWarning);
     commonWarnings(c).forEach(addWarning);
-    const hold = c.becauseOf ? dropKey(c.becauseOf) : c.op === "dropTable" || c.op === "dropColumn" ? commonWarnings(c)[0].key : undefined;
-    const rendered = r.stmts.map((s) => ({ ...s, hold: s.hold ?? hold }));
+    // 컬럼 주석(note)은 데이터를 잃지 않으므로 늘 바꾼다
+    const rendered = r.stmts.map((s) => ({ ...s, hold: s.step === 10 ? undefined : holds.get(c) }));
     if (c.op === "addColumn" && rendered[0]) firstStmt.set(`addColumn:${c.table.schema}.${c.table.name}.${c.column.name}`, rendered[0]);
     if (c.op === "createTable" && rendered[0]) firstStmt.set(`createTable:${c.table.id.schema}.${c.table.id.name}`, rendered[0]);
     stmts.push(...rendered);

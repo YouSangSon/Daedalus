@@ -1,0 +1,23 @@
+// dialects: postgres
+// 표마다 같은 이름을 쓴 외래키. PostgreSQL의 제약 이름은 표 안에서만 겹치지 않으면 된다. 다른 방언은 스키마 안에서 겹치지 않아야 해 내보내기 SQL부터 실패한다
+Table users {
+  id int [pk]
+}
+
+Table orders {
+  id int [pk]
+  user_id int
+}
+
+Table invoices {
+  id int [pk]
+  user_id int
+}
+
+Table refunds {
+  id int [pk]
+  user_id int
+}
+
+Ref fk_user: orders.user_id > users.id [delete: cascade]
+Ref fk_user: refunds.user_id > users.id
