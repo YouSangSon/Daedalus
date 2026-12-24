@@ -2,6 +2,7 @@
 //! 프런트엔드가 넘긴 경로는 신뢰 경계를 넘는 입력이므로 `resolve`에서만 검사하고, 그 뒤로는 믿는다.
 
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -181,10 +182,31 @@ fn read_stable(mut file: fs::File, rel: &str, max: u64) -> Result<(Vec<u8>, Stri
 /// 파일이 없을 때, 문서만 지워진 것인지 작업 폴더째 사라진 것인지 가린다. 빠진 디스크를 "지워졌다"로 답하면
 /// 화면이 열린 문서를 모두 비우고, 거기에 다시 쓴 글이 디스크가 돌아온 뒤 원본을 덮을 수 있다.
 fn ensure_root(root: &Path) -> Result<(), String> {
-    if root.is_dir() {
+    let was_mount = mounts().contains(root);
+    if root.is_dir() && (!was_mount || is_mount_point(root)) {
         return Ok(());
     }
     Err(format!("작업 폴더를 찾지 못했습니다. 외장 디스크나 네트워크 드라이브가 연결돼 있는지 확인해 주세요: {}", root.display()))
+}
+
+/// 볼륨이 붙은 자리를 그대로 연 작업 폴더들. 볼륨이 빠져도 빈 폴더로 남는 곳이 있다. 그대로 쓰면 새 글이 이 컴퓨터의 디스크에
+/// 저장되고, 볼륨이 다시 붙으면 가려져 찾을 수 없다.
+fn mounts() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+    static MOUNTS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    MOUNTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 장치 번호는 다시 붙일 때마다 바뀔 수 있어 기억하지 않고, 상위 폴더와 다른 볼륨인지만 본다.
+#[cfg(unix)]
+fn is_mount_point(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let device = |path: &Path| fs::metadata(path).map(|meta| meta.dev()).ok();
+    dir.parent().and_then(device).zip(device(dir)).is_some_and(|(above, here)| above != here)
+}
+/// Windows는 드라이브가 빠지면 경로째 사라진다.
+#[cfg(windows)]
+fn is_mount_point(_: &Path) -> bool {
+    false
 }
 
 pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String> {
@@ -718,6 +740,11 @@ pub(crate) fn current_root(state: &WorkspaceState) -> Result<PathBuf, String> {
 
 /// 옛 폴더에 하던 저장이 끝난 뒤에 바꾼다.
 pub(crate) fn set_root(state: &WorkspaceState, root: PathBuf) -> Result<(), String> {
+    if is_mount_point(&root) {
+        mounts().insert(root.clone());
+    } else {
+        mounts().remove(&root);
+    }
     *lock(&state.saving)? = Some(root.clone());
     *lock(&state.root)? = Some(root);
     Ok(())
@@ -753,28 +780,42 @@ pub async fn list_docs(state: State<'_, WorkspaceState>, max_depth: usize) -> Re
 
 #[tauri::command]
 pub async fn create_folder(state: State<'_, WorkspaceState>, path: String) -> Result<(), String> {
-    create_folder_at(&current_root(&state)?, &path)
+    let root = current_root(&state)?;
+    on_disk(move || {
+        ensure_root(&root)?;
+        create_folder_at(&root, &path)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn folder_contents(state: State<'_, WorkspaceState>, path: String) -> Result<FolderContents, String> {
-    folder_contents_at(&current_root(&state)?, &path)
+    let root = current_root(&state)?;
+    on_disk(move || folder_contents_at(&root, &path)).await
 }
 
 /// 옮기기와 휴지통은 저장과 같은 잠금을 쥐어, 앱 안의 저장과 줄을 세운다.
 #[tauri::command]
-pub async fn move_doc(app: AppHandle, state: State<'_, WorkspaceState>, from: String, to: String) -> Result<(), String> {
-    let guard = open_root(&state)?;
-    let root = guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?;
-    move_doc_at(root, &from, &to)?;
-    crate::history::after_move(&app, root, &from, &to);
-    Ok(())
+pub async fn move_doc(app: AppHandle, from: String, to: String) -> Result<(), String> {
+    on_disk(move || {
+        let state = app.state::<WorkspaceState>();
+        let guard = open_root(&state)?;
+        let root = guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?;
+        move_doc_at(root, &from, &to)?;
+        crate::history::after_move(&app, root, &from, &to);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn trash(state: State<'_, WorkspaceState>, path: String) -> Result<(), String> {
-    let guard = open_root(&state)?;
-    trash_at(guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?, &path)
+pub async fn trash(app: AppHandle, path: String) -> Result<(), String> {
+    on_disk(move || {
+        let state = app.state::<WorkspaceState>();
+        let guard = open_root(&state)?;
+        trash_at(guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?, &path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1120,34 +1161,78 @@ pub(crate) mod tests {
         saved_version(save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap()); // 원인이 사라지면 그대로 저장된다
     }
 
-    /// 실제로 가득 찬 디스크에서 본다. 디스크 이미지를 만들어 붙이느라 몇 초가 걸려 따로 부른다: `cargo test full_disk -- --ignored`
+    /// 붙였다 뗄 수 있는 10MB 디스크. 만들어 붙이느라 몇 초가 걸려, 쓰는 시험은 따로 부른다: `cargo test disk -- --ignored`
+    #[cfg(target_os = "macos")]
+    struct Disk {
+        root: PathBuf,
+        folder: TempRoot,
+    }
+    #[cfg(target_os = "macos")]
+    impl Disk {
+        fn new() -> Self {
+            let folder = temp_root();
+            let disk = Disk { root: folder.join("disk"), folder };
+            fs::create_dir(&disk.root).unwrap();
+            assert!(Self::hdiutil(&["create", "-quiet", "-size", "10m", "-fs", "APFS", "-volname", "daedalus-test"], &disk.image()));
+            disk.attach();
+            disk
+        }
+        fn image(&self) -> PathBuf {
+            self.folder.join("small.dmg")
+        }
+        fn hdiutil(args: &[&str], path: &Path) -> bool {
+            std::process::Command::new("hdiutil").args(args).arg(path).status().unwrap().success()
+        }
+        fn attach(&self) {
+            assert!(Self::hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint", self.root.to_str().unwrap()], &self.image()));
+        }
+        fn detach(&self) -> bool {
+            Self::hdiutil(&["detach", "-quiet", "-force"], &self.root)
+        }
+    }
+    #[cfg(target_os = "macos")]
+    impl Drop for Disk {
+        fn drop(&mut self) {
+            if is_mount_point(&self.root) {
+                self.detach();
+            }
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
     fn a_full_disk_keeps_the_file_and_saves_again_after_making_room() {
-        let tmp = temp_root();
-        let (image, disk) = (tmp.join("small.dmg"), tmp.join("disk"));
-        let hdiutil = |args: &[&str], path: &Path| std::process::Command::new("hdiutil").args(args).arg(path).status().unwrap().success();
-        fs::create_dir(&disk).unwrap();
-        assert!(hdiutil(&["create", "-quiet", "-size", "10m", "-fs", "APFS", "-volname", "daedalus-test"], &image));
-        assert!(hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint", disk.to_str().unwrap()], &image));
-        let result = std::panic::catch_unwind(|| {
-            let original = "o".repeat(300_000);
-            let version = saved_version(save_doc_at(&disk, "a.dbml", &original, None).unwrap());
-            let mut filler = fs::File::create(disk.join("filler")).unwrap();
-            while filler.write_all(&[1; 64 * 1024]).is_ok() {}
-            drop(filler);
-            let bigger = "n".repeat(3_000_000);
-            let full = save_doc_at(&disk, "a.dbml", &bigger, Some(&version)).unwrap_err();
-            assert!(full.contains("공간을 비워"), "{full}");
-            assert_eq!(fs::read_to_string(disk.join("a.dbml")).unwrap(), original);
-            assert_eq!(list_docs_at(&disk, 0).unwrap().docs.len(), 1);
-            assert!(!names(&disk).iter().any(|n| n.ends_with("tmp")), "{:?}", names(&disk));
-            fs::remove_file(disk.join("filler")).unwrap();
-            saved_version(save_doc_at(&disk, "a.dbml", &bigger, Some(&version)).unwrap());
-        });
-        assert!(hdiutil(&["detach", "-quiet", "-force"], &disk));
-        result.unwrap();
+        let disk = &Disk::new().root;
+        let original = "o".repeat(300_000);
+        let version = saved_version(save_doc_at(disk, "a.dbml", &original, None).unwrap());
+        let mut filler = fs::File::create(disk.join("filler")).unwrap();
+        while filler.write_all(&[1; 64 * 1024]).is_ok() {}
+        drop(filler);
+        let bigger = "n".repeat(3_000_000);
+        let full = save_doc_at(disk, "a.dbml", &bigger, Some(&version)).unwrap_err();
+        assert!(full.contains("공간을 비워"), "{full}");
+        assert_eq!(fs::read_to_string(disk.join("a.dbml")).unwrap(), original);
+        assert_eq!(list_docs_at(disk, 0).unwrap().docs.len(), 1);
+        assert!(!names(disk).iter().any(|n| n.ends_with("tmp")), "{:?}", names(disk));
+        fs::remove_file(disk.join("filler")).unwrap();
+        saved_version(save_doc_at(disk, "a.dbml", &bigger, Some(&version)).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn a_pulled_disk_is_reported_and_works_again_once_back() {
+        let disk = Disk::new();
+        set_root(&WorkspaceState::default(), disk.root.clone()).unwrap();
+        let version = saved_version(save_doc_at(&disk.root, "a.dbml", "Table a {}", None).unwrap());
+        assert!(disk.detach());
+        assert!(disk.root.is_dir(), "붙였던 자리는 빈 폴더로 남는다");
+        assert!(read_open_doc_at(&disk.root, "a.dbml").unwrap_err().starts_with("작업 폴더를 찾지 못했습니다"));
+        assert!(save_doc_at(&disk.root, "b.dbml", "new", None).is_err());
+        assert!(names(&disk.root).is_empty());
+        disk.attach();
+        saved_version(save_doc_at(&disk.root, "a.dbml", "new", Some(&version)).unwrap());
     }
 
     /// 외장 디스크가 빠지거나 네트워크 드라이브가 끊겼을 때다.
@@ -1168,6 +1253,35 @@ pub(crate) mod tests {
         fs::create_dir(&root).unwrap();
         assert_eq!(read_open_doc_at(&root, "a.dbml").unwrap(), None);
         assert_eq!(save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap(), SaveResult::Conflict { disk_version: None });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_emptied_mount_point_is_a_vanished_workspace() {
+        assert!(is_mount_point(Path::new("/dev")));
+        let root = temp_root();
+        mounts().insert(root.to_path_buf()); // 열 때는 볼륨이 붙어 있었다
+        assert!(read_open_doc_at(&root, "a.dbml").unwrap_err().starts_with("작업 폴더를 찾지 못했습니다"));
+        assert!(save_doc_at(&root, "a.dbml", "new", None).is_err());
+        assert!(names(&root).is_empty());
+        // 사용자가 이 폴더를 다시 골라 열면 보통 폴더로 다룬다
+        set_root(&WorkspaceState::default(), root.to_path_buf()).unwrap();
+        saved_version(save_doc_at(&root, "a.dbml", "new", None).unwrap());
+    }
+
+    /// 명령을 처리하는 스레드는 CPU 수만큼이다. 끊긴 드라이브를 읽는 명령이 그보다 많이 쌓여도 다른 명령은 돌아야 한다.
+    #[test]
+    fn hung_disk_work_does_not_stop_other_commands() {
+        let (release, hung) = std::sync::mpsc::channel::<()>();
+        let hung = std::sync::Arc::new(Mutex::new(hung));
+        for _ in 0..4 * std::thread::available_parallelism().unwrap().get() {
+            let hung = hung.clone();
+            tauri::async_runtime::spawn(on_disk(move || Ok(hung.lock().unwrap().recv().is_ok())));
+        }
+        let (done, answer) = std::sync::mpsc::channel();
+        tauri::async_runtime::spawn(async move { done.send(()) });
+        answer.recv_timeout(std::time::Duration::from_secs(20)).expect("다른 명령이 돌지 않는다");
+        drop(release);
     }
 
     #[test]
