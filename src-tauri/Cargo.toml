@@ -25,6 +25,10 @@ serde_json = "1"
 percent-encoding = "2"
 time = "0.3" # 기록의 시각. Tauri가 이미 쓴다
 
+# std에 없는 시스템 호출(fsync, access, fcopyfile, kill). Tauri가 이미 쓰는 크레이트다.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # 휴지통(DESIGN 26.1). Tauri가 이미 쓰는 크레이트라 새로 받지 않고 기능만 켠다.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }

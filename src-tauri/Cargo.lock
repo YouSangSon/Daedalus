@@ -675,6 +675,7 @@ dependencies = [
 name = "daedalus"
 version = "0.1.6"
 dependencies = [
+ "libc",
  "objc2-foundation",
  "percent-encoding",
  "same-file",

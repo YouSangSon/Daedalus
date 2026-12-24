@@ -152,6 +152,16 @@ pub fn save_doc_at(root: &Path, rel: &str, content: impl AsRef<[u8]>, base_versi
 /// 돌려주는 버전은 임시 파일을 닫은 뒤, rename하기 전에 읽는다. Windows는 핸들을 닫을 때 수정 시각을 확정하고, rename은 수정 시각을 바꾸지 않는다.
 /// `may_replace`는 rename 직전마다 부른다. false면 원본을 그대로 두고 None을 돌려준다.
 pub(crate) fn write_atomic(path: &Path, content: impl AsRef<[u8]>, may_replace: impl Fn() -> io::Result<bool>) -> io::Result<Option<String>> {
+    write_atomic_with(path, content.as_ref(), may_replace, fs::File::sync_all)
+}
+
+/// `full_sync`은 실패를 흉내 내는 시험만 바꾼다.
+fn write_atomic_with(
+    path: &Path,
+    content: &[u8],
+    may_replace: impl Fn() -> io::Result<bool>,
+    full_sync: impl Fn(&fs::File) -> io::Result<()>,
+) -> io::Result<Option<String>> {
     let dir = path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다");
     let name = path.file_name().expect("resolve가 파일 이름을 확인했다").to_string_lossy();
     let tmp = dir.join(format!(".{name}.daedalus-tmp"));
@@ -163,12 +173,12 @@ pub(crate) fn write_atomic(path: &Path, content: impl AsRef<[u8]>, may_replace: 
             _ => {}
         }
         let mut file = fs::File::create_new(&tmp)?;
-        file.write_all(content.as_ref())?;
+        file.write_all(content)?;
         // 기존 파일의 권한을 새 파일로 옮긴다. Windows의 권한은 읽기 전용 표시뿐이라, 옮기면 임시 파일을 지우지도 못한다
         if let Some(permissions) = permissions.filter(|_| cfg!(unix)) {
             file.set_permissions(permissions)?;
         }
-        file.sync_all()?;
+        flush(&file, &full_sync)?;
         drop(file);
         let version = version_of(&fs::metadata(&tmp)?)?;
         Ok(replace(&tmp, path, may_replace)?.then_some(version))
@@ -182,10 +192,10 @@ pub(crate) fn write_atomic(path: &Path, content: impl AsRef<[u8]>, may_replace: 
             // rename이 끝난 뒤의 폴더 fsync 실패는 저장 실패로 돌려주지 않는다.
             // 실패로 돌려주면 디스크는 바뀌었는데 앱은 옛 버전을 들고 있어 다음 저장이 스스로와 충돌한다.
             // Windows는 폴더를 파일처럼 열어 fsync할 수 없다.
-            if cfg!(unix) {
-                if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all()) {
-                    crate::log::write(&format!("폴더 fsync 실패(저장은 완료): {e}"));
-                }
+            #[cfg(unix)]
+            match fs::File::open(dir).and_then(|d| flush(&d, &full_sync)) {
+                Err(e) if !sync_unsupported(&e) => crate::log::write(&format!("폴더 fsync 실패(저장은 완료): {e}")),
+                _ => {}
             }
             Ok(version)
         }
@@ -194,6 +204,25 @@ pub(crate) fn write_atomic(path: &Path, content: impl AsRef<[u8]>, may_replace: 
             Err(e)
         }
     }
+}
+
+/// 디스크까지 내려 쓴다. macOS의 `sync_all`은 F_FULLFSYNC만 부르는데 SMB나 WebDAV 볼륨은 그것을 모른다. 그때만 fsync로 대신한다.
+/// 공간 부족이나 입출력 오류에서 대신하면 쓰지 못한 내용을 썼다고 답하게 된다.
+fn flush(file: &fs::File, full_sync: impl Fn(&fs::File) -> io::Result<()>) -> io::Result<()> {
+    let synced = full_sync(file);
+    #[cfg(unix)]
+    if synced.as_ref().is_err_and(sync_unsupported) {
+        // SAFETY: 열려 있는 파일의 번호만 넘긴다
+        let code = unsafe { libc::fsync(std::os::fd::AsRawFd::as_raw_fd(file)) };
+        return if code == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+    }
+    synced
+}
+
+/// macOS 커널이 F_BARRIERFSYNC를 모르는 볼륨을 가릴 때 보는 오류와 같다(XNU의 kern_descrip.c).
+#[cfg(unix)]
+fn sync_unsupported(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOTTY | libc::EINVAL))
 }
 
 /// Windows에서는 백신이나 동기화 프로그램이 방금 쓴 파일을 잠깐 열고 있으면 rename이 거절된다. 짧게 다시 해 본다.
@@ -712,6 +741,24 @@ pub(crate) mod tests {
         let other_program_saves = || fs::write(&path, "theirs").map(|()| false);
         assert_eq!(write_atomic(&path, "mine", other_program_saves).unwrap(), None);
         assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        assert_eq!(names(&root), vec!["a.dbml"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_volume_without_full_sync_still_saves_but_real_failures_do_not() {
+        let root = temp_root();
+        let path = root.join("a.dbml");
+        let fail = |code| move |_: &fs::File| Err(io::Error::from_raw_os_error(code));
+        for (i, code) in [libc::ENOTSUP, libc::ENOTTY].into_iter().enumerate() {
+            let text = format!("saved {i}");
+            assert!(write_atomic_with(&path, text.as_bytes(), || Ok(true), fail(code)).unwrap().is_some());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        for code in [libc::ENOSPC, libc::EIO] {
+            assert_eq!(write_atomic_with(&path, b"lost", || Ok(true), fail(code)).unwrap_err().raw_os_error(), Some(code));
+            assert_eq!(fs::read_to_string(&path).unwrap(), "saved 1");
+        }
         assert_eq!(names(&root), vec!["a.dbml"]);
     }
 
