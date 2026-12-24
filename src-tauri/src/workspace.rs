@@ -264,7 +264,7 @@ fn write_atomic_with(
     let tmp = dir.join(format!(".{name}.daedalus-tmp"));
     let written = (|| {
         // 남아 있던 임시 파일을 지우고 새로 만든다. 그 자리의 링크를 따라 작업 폴더 밖 파일을 쓰지 않는다
-        match fs::remove_file(&tmp) {
+        match discard(&tmp) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -280,7 +280,7 @@ fn write_atomic_with(
     })();
     match written {
         Ok(None) => {
-            let _ = fs::remove_file(&tmp);
+            let _ = discard(&tmp);
             Ok(None)
         }
         Ok(version) => {
@@ -295,10 +295,36 @@ fn write_atomic_with(
             Ok(version)
         }
         Err(e) => {
-            let _ = fs::remove_file(&tmp);
+            let _ = discard(&tmp);
             Err(e)
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn acl_get_fd(fd: std::ffi::c_int) -> *mut std::ffi::c_void;
+    fn acl_init(count: std::ffi::c_int) -> *mut std::ffi::c_void;
+    fn acl_set_fd(fd: std::ffi::c_int, acl: *mut std::ffi::c_void) -> std::ffi::c_int;
+    fn acl_free(acl: *mut std::ffi::c_void) -> std::ffi::c_int;
+}
+
+/// 임시 파일을 지운다. 원본에서 옮긴 ACL이 지우기를 막으면 떼고 지운다. 남으면 그 문서를 다시는 저장하지 못한다.
+fn discard(tmp: &Path) -> io::Result<()> {
+    let removed = fs::remove_file(tmp);
+    #[cfg(target_os = "macos")]
+    if removed.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
+        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+        let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(tmp)?;
+        // SAFETY: 열려 있는 파일의 번호와 여기서 만든 빈 ACL만 넘기고, 그 ACL은 여기서 푼다
+        unsafe {
+            let none = acl_init(0);
+            acl_set_fd(file.as_raw_fd(), none);
+            acl_free(none);
+        }
+        return fs::remove_file(tmp);
+    }
+    removed
 }
 
 /// 사용자가 파일에 붙여 둔 것(권한, 그룹, ACL, Finder 태그 같은 확장 속성, 만든 시각)을 바꿔 넣을 새 파일로 옮긴다.
@@ -311,14 +337,7 @@ fn keep_metadata(from: &Path, to: &fs::File) -> io::Result<()> {
     to.set_permissions(meta.permissions())?;
     #[cfg(target_os = "macos")]
     if let Ok(source) = fs::File::open(from) {
-        use std::ffi::{c_int, c_void};
         use std::os::{fd::AsRawFd, macos::fs::FileTimesExt};
-        unsafe extern "C" {
-            fn acl_get_fd(fd: c_int) -> *mut c_void;
-            fn acl_init(count: c_int) -> *mut c_void;
-            fn acl_set_fd(fd: c_int, acl: *mut c_void) -> c_int;
-            fn acl_free(acl: *mut c_void) -> c_int;
-        }
         // COPYFILE_METADATA는 옛 수정 시각까지 옮기고, 만든 시각은 수정 시각으로 바꾼다
         let _ = meta.created().and_then(|created| to.set_times(fs::FileTimes::new().set_created(created)));
         let (from, to) = (source.as_raw_fd(), to.as_raw_fd());
@@ -1031,6 +1050,26 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         assert_eq!(look(), before);
         assert!(fs::metadata(&path).unwrap().modified().unwrap().elapsed().unwrap().as_secs() < 600, "수정 시각까지 옛것이면 버전이 겹친다");
+    }
+
+    /// 원본의 ACL은 임시 파일에도 옮겨 붙는다. 지우기를 막는 항목이면 임시 파일이 남아 그 뒤의 저장까지 막을 수 있다.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_that_denies_replacing_leaves_no_temp_file_and_saves_once_allowed() {
+        let root = temp_root();
+        write(&root, "a.dbml", "original");
+        let path = root.join("a.dbml");
+        let acl = |args: &[&str]| assert!(std::process::Command::new("chmod").args(args).arg(&path).status().unwrap().success());
+        acl(&["+a", "everyone deny delete"]);
+        let version = read_doc_at(&root, "a.dbml").unwrap().unwrap().version;
+        for _ in 0..2 {
+            let error = save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap_err();
+            assert!(error.contains("권한"), "{error}");
+            assert_eq!(names(&root), ["a.dbml"]);
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        acl(&["-N"]);
+        saved_version(save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap());
     }
 
     #[test]
