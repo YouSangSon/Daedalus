@@ -20,6 +20,8 @@ const EXTENSIONS = [LAYOUT, ".dbml", ".excalidraw", ".drawio"];
 const MAX_DEPTH = 8; // 앱의 문서 목록과 같다
 const MAX_MB = 50; // 앱이 여는 문서의 상한과 같다
 const isWindows = process.platform === "win32";
+const isMac = process.platform === "darwin";
+const run = promisify(execFile);
 
 // ---- 파일. 경로와 저장 규칙은 src-tauri/src/workspace.rs와 같다 ----
 
@@ -107,6 +109,11 @@ async function saveDoc(root, rel, text, baseVersion) {
     await fs.rm(tmp, { force: true }); // 같은 pid로 죽은 서버가 남긴 것
     const file = await fs.open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
     try {
+      if (mode !== null && isMac) {
+        // ACL과 확장 속성(Finder 태그 등)을 옮기는 Node API가 없다. 딸려 온 내용은 비우고 새로 쓴다
+        await run("/bin/cp", ["-p", path, tmp]).catch((e) => console.error(`${rel}의 접근 제한과 확장 속성을 옮기지 못했습니다: ${e.message}`));
+        await file.truncate();
+      }
       await file.writeFile(text);
       if (mode !== null && !isWindows) await file.chmod(mode & 0o7777);
       await file.sync();
@@ -119,6 +126,7 @@ async function saveDoc(root, rel, text, baseVersion) {
     if (!isWindows) await syncDir(dirname(path)).catch((e) => console.error(`폴더 fsync 실패(저장은 완료): ${e.message}`));
     return version;
   } catch (e) {
+    if (isMac) await run("/bin/chmod", ["-N", tmp]).catch(() => {}); // 옮겨 온 ACL이 지우기를 막을 수 있다
     await fs.rm(tmp, { force: true });
     if (e.code === "ENOENT") throw new Error(`${dirname(rel)} 폴더가 없습니다`);
     if (["EACCES", "EPERM", "EROFS", "EBUSY"].includes(e.code)) throw new Error(`저장하지 못했습니다. ${rel}을(를) 바꿀 권한이 없거나 다른 프로그램이 쓰고 있습니다 (${e.code})`);
@@ -255,7 +263,7 @@ const GIT_PATHS = [
   "/usr/local/bin/git",
   "/Library/Developer/CommandLineTools/usr/bin/git",
   "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
-  ...(process.platform === "darwin" ? [] : ["/usr/bin/git"]),
+  ...(isMac ? [] : ["/usr/bin/git"]),
 ];
 
 /**
@@ -282,7 +290,7 @@ export async function git(root, args, bin = gitPath(), timeout = 10_000) {
   const options = { env, timeout, killSignal: "SIGKILL", maxBuffer: 10 * 1024 * 1024, encoding: "buffer", windowsHide: true };
   const program = await bin;
   try {
-    return (await promisify(execFile)(program, [...SAFE_CONFIG, "-C", root, ...args], options)).stdout;
+    return (await run(program, [...SAFE_CONFIG, "-C", root, ...args], options)).stdout;
   } catch (e) {
     const said = String(e.stderr).trim();
     if (e.code === 1 && !said) return null;

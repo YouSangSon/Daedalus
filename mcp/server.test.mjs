@@ -205,6 +205,24 @@ it.skipIf(process.platform === "win32")("링크를 따라가지 않고 파일 �
   }
 });
 
+it.skipIf(process.platform !== "darwin")("macOS의 접근 제한과 확장 속성을 지킨다", async () => {
+  const path = join(root, "a.dbml");
+  writeFileSync(path, USERS);
+  execFileSync("/bin/chmod", ["+a", "group:_www deny read", path]);
+  execFileSync("/usr/bin/xattr", ["-w", "com.apple.metadata:_kMDItemUserTags", "tag", path]);
+  const attributes = () => execFileSync("/bin/ls", ["-le@", path], { encoding: "utf8" }).split("\n").slice(1); // 첫 줄은 크기와 시각
+  const before = attributes();
+  expect(before.join()).toMatch(/_kMDItemUserTags.*_www deny read/);
+  const saved = await call("save_document", { path: "a.dbml", text: "// 짧게\n", base_version: versionIn(await call("read_document", { path: "a.dbml" })) });
+  expect([saved.error, file("a.dbml"), attributes()]).toEqual([false, "// 짧게\n", before]);
+  expect(versionIn(await call("read_document", { path: "a.dbml" }))).toBe(versionIn(saved));
+  // 지우기까지 막힌 파일은 바꾸지 못한다. 그 제한을 옮긴 임시 파일도 남지 않는다
+  execFileSync("/bin/chmod", ["+a", "everyone deny delete", path]);
+  const denied = await call("save_document", { path: "a.dbml", text: "", base_version: versionIn(saved) });
+  execFileSync("/bin/chmod", ["-N", path]);
+  expect([denied.text, file("a.dbml"), readdirSync(root)]).toEqual([expect.stringContaining("바꿀 권한이 없거나"), "// 짧게\n", ["a.dbml"]]);
+});
+
 it("문서만 목록에 넣는다", async () => {
   for (const dir of ["sub", ".git", "node_modules"]) mkdirSync(join(root, dir));
   for (const rel of ["b.drawio", "b.txt", "sub/a.dbml", "sub/a.dbml.layout.json", ".git/x.dbml", "node_modules/y.dbml"]) writeFileSync(join(root, rel), "");
