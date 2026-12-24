@@ -93,6 +93,7 @@ fn git(bin: &Path, root: &Path, args: &[&str]) -> Command {
         .env("GIT_NO_LAZY_FETCH", "1")
         // GIT_NO_LAZY_FETCH를 모르는 git(2.45 미만)에서도 저장소 설정의 원격 명령이 돌지 않게 한다
         .env("GIT_ALLOW_PROTOCOL", "none")
+        .env("LC_ALL", "C") // 오류 문구의 첫머리로 원인을 가른다
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -158,15 +159,23 @@ fn run(bin: &Path, root: &Path, args: &[&str]) -> Result<Output, String> {
     run_within(TIME_LIMIT, bin, root, args)
 }
 
+/// git의 문구에는 남에게 받은 저장소의 설정 값이나 경로가 섞인다. 그 글이 안내를 고르지 못하게 git이 쓰는 첫머리만 본다.
+/// 다른 오류에서는 git을 직접 실행하라고 권하지 않는다. 터미널에서는 앱이 막아 둔 설정 속 명령이 그대로 돈다.
 fn failure(out: &Output) -> String {
     let text = String::from_utf8_lossy(&out.stderr);
-    // git의 문구는 언어 설정을 따라 바뀌므로, 바뀌지 않는 설정 이름으로 가른다
-    let todo = if text.contains("safe.directory") {
+    let todo = if text.starts_with("fatal: detected dubious ownership in repository at ") {
         "다른 사용자가 소유한 저장소라 git이 열지 않았습니다. 믿을 수 있는 저장소면 괄호 안의 git config 명령을 터미널에서 실행해 주세요"
     } else {
-        "git이 저장소를 읽지 못했습니다. 터미널에서 git status로 확인해 주세요"
+        "git이 저장소를 읽지 못했습니다. .git 폴더가 온전하고 읽을 권한이 있는지 확인해 주세요"
     };
     format!("{todo} ({})", text.trim())
+}
+
+/// 저장소가 없는 폴더인가. git은 `.git`이 깨졌거나 읽을 권한이 없을 때도 같은 문구로 답하므로 `.git`이 있는지도 본다.
+/// 있는 저장소를 "저장소가 아니다"로 답하면 사용자가 git init을 다시 한다.
+fn no_repository(root: &Path, out: &Output) -> bool {
+    let empty = |git: &Path| git.read_dir().is_ok_and(|mut entries| entries.next().is_none());
+    out.stderr.starts_with(b"fatal: not a git repository") && !root.ancestors().map(|dir| dir.join(".git")).any(|git| git.exists() && !empty(&git))
 }
 
 pub fn log_at(root: &Path, rel: &str) -> Result<GitLog, String> {
@@ -177,8 +186,7 @@ pub fn log_at(root: &Path, rel: &str) -> Result<GitLog, String> {
 
 fn log_with(bin: &Path, root: &Path, rel: &str) -> Result<GitLog, String> {
     let inside = run(bin, root, &["rev-parse", "--is-inside-work-tree"])?;
-    // 저장소인데 열지 못한 것(소유자가 다름, 깨진 설정)을 "저장소가 아니다"로 답하면 사용자가 git init을 다시 한다
-    if !inside.status.success() && root.ancestors().any(|dir| dir.join(".git").exists()) {
+    if !inside.status.success() && !no_repository(root, &inside) {
         return Err(failure(&inside));
     }
     // `.git` 폴더 안에서는 성공하면서 false를 출력하므로 출력까지 본다.
@@ -225,8 +233,7 @@ pub fn file_at(root: &Path, commit: &str, rel: &str) -> Result<String, String> {
             return Err(failure(&out));
         }
         return Err(if found(&object)? {
-            // 경로는 넣지 않는다. 남이 지은 파일 이름이 붙여 넣은 명령을 바꿀 수 있다
-            format!("이 커밋의 파일을 아직 내려받지 않았습니다(부분 클론). 작업 폴더의 터미널에서 이 명령을 실행하면 받습니다: git show {commit}")
+            "이 커밋의 파일을 아직 내려받지 않은 저장소입니다(부분 클론). 다른 기준을 고르거나, Git 도구에서 이 커밋을 내려받은 뒤 다시 해 주세요".into()
         } else {
             "그 커밋에는 이 파일이 없습니다".into()
         });
@@ -409,7 +416,7 @@ mod tests {
         let blob = plain(&bin, &root, &["rev-parse", "HEAD:a.dbml"]);
         std::fs::remove_file(root.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
         let error = file_at(&root, &commits[0].hash, "a.dbml").unwrap_err();
-        assert!(error.contains("부분 클론"), "{error}");
+        assert!(error.contains("부분 클론") && !error.contains("git show"), "{error}");
         assert!(!mark.exists(), "명령이 돌았다: {}", std::fs::read_to_string(&mark).unwrap_or_default());
 
         // 같은 저장소에서 보호 없이 부르면 실제로 돈다. 표식 장치가 고장 나서 통과한 것이 아니다
@@ -442,13 +449,30 @@ mod tests {
         let error = log_with(&other_owner, &root, "a.dbml").unwrap_err();
         assert!(error.starts_with("다른 사용자가 소유한 저장소") && error.contains("git config --global --add safe.directory"), "{error}");
 
-        std::fs::write(root.join(".git/config"), "<<<<<<< HEAD\n").unwrap();
+        let config = root.join(".git/config");
+        let good = std::fs::read_to_string(&config).unwrap();
         let sub = root.join("sub");
         std::fs::create_dir(&sub).unwrap();
-        for dir in [&*root, &*sub] {
-            let error = log_at(dir, "a.dbml").unwrap_err();
-            assert!(error.contains(".git/config"), "{error}");
+        // 뒤의 것은 남이 지은 설정 값이 안내를 바꾸려는 경우다
+        for bad in ["<<<<<<< HEAD\n", "[core]\n\tcompression = safe.directory; touch pwned\n"] {
+            std::fs::write(&config, format!("{good}{bad}")).unwrap();
+            for dir in [&*root, &*sub] {
+                let error = log_at(dir, "a.dbml").unwrap_err();
+                assert!(error.contains(".git/config") && !error.contains("실행") && !error.contains("git config"), "{error}");
+            }
         }
+        std::fs::write(&config, good).unwrap();
+
+        // git은 읽을 권한이 없을 때도 "not a git repository"라고만 답한다
+        let lock = |mode| std::fs::set_permissions(root.join(".git"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        lock(0o000);
+        let locked = log_at(&root, "a.dbml");
+        lock(0o755);
+        assert!(locked.unwrap_err().contains("권한"));
+
+        let empty = crate::workspace::tests::temp_root();
+        std::fs::create_dir(empty.join(".git")).unwrap();
+        assert_eq!(log_at(&empty, "a.dbml").unwrap(), GitLog::NotRepo);
     }
 
     #[cfg(unix)]
