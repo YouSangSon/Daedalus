@@ -112,14 +112,11 @@ describe("SQL 내보내기·가져오기", () => {
         ["postgres", at.기본값("$😀$'$😀$ ); DROP TABLE victim; --'")], // 태그에는 0x80 이상의 글자를 모두 쓸 수 있다
         ["postgres", at.기본값("1e'a\\' || ')); DROP TABLE victim; --'")], // PostgreSQL 14까지는 1과 e'…'로 읽는다
         ["postgres", at.기본값("e'a'\n'b\\' || ')); DROP TABLE victim; --'")], // 줄을 바꿔 이어 쓴 문자열도 E'…'의 규칙을 따른다
-        ["mysql", at["표 CHECK"]("c > 0\ndelimiter //\n//\nDROP TABLE victim//\n")],
-        ["mysql", at["표 CHECK"]("c > 0\n  SYSTEM id\n")], // mysql -G는 문 중간의 줄에서도 명령을 읽는다
+        ["postgres", at.기본값("1e5$$'$$ )); DROP TABLE victim; --'")], // PostgreSQL 15까지는 숫자 바로 뒤에서도 달러 인용이 열린다
+        ["postgres", at.기본값("0x1F$x$'$x$ )); DROP TABLE victim; --'")],
         ["oracle", at.기본값("q'[']' ); DROP TABLE victim; --'")],
         ["oracle", at.기본값("1q'[']' ); DROP TABLE victim; --'")],
         ["oracle", at.기본값("1, d int")],
-        ["mssql", at["표 CHECK"]("c > 0\nGO\nDROP TABLE victim\nGO\n")],
-        ["mssql", at["표 CHECK"]("c > 0\n:r x.sql\n")],
-        ["mssql", at["표 CHECK"]("c > 0\n!!whoami\n")],
         ["mssql", at.타입("int DROP TABLE victim")], // T-SQL은 ;이 없어도 문이 이어진다
         ...DIALECTS.map((x) => [x, at.타입("int, d int")] as const),
       ] as const)
@@ -134,7 +131,7 @@ describe("SQL 내보내기·가져오기", () => {
         ["postgres", at["인덱스 식"]("(data #>> '{a,b}')"), "((data #>> '{a,b}'))"],
         ["postgres", at.기본값("E'a\\\\'"), "DEFAULT (E'a\\\\')"],
         ["postgres", at["표 CHECK"]("a$b > 0 AND source > 0"), "CHECK (a$b > 0 AND source > 0)"],
-        ["mysql", at["표 CHECK"]("c > 0 AND\nsources > 0"), "CHECK (c > 0 AND\nsources > 0)"],
+        ["postgres", at["표 CHECK"]("c > 1e5 AND t1.a$b > .5"), "CHECK (c > 1e5 AND t1.a$b > .5)"],
         ["mysql", at.기본값("'a''b\\n'"), "DEFAULT ('a''b\\n')"],
         ["mysql", at.타입("enum('a','b;c')"), "enum('a','b;c')"],
         ["mssql", at["표 CHECK"]("[a;b] > 0 AND [a]]b] > 0"), "CHECK ([a;b] > 0 AND [a]]b] > 0)"],
@@ -142,6 +139,18 @@ describe("SQL 내보내기·가져오기", () => {
         ["oracle", at["표 CHECK"]("REGEXP_LIKE(c, 'a''b;')"), "CHECK (REGEXP_LIKE(c, 'a''b;'))"],
       ] as const)
         for (const run of both(dbml, d)) expect(await run(), d).toContain(sql);
+    });
+
+    // sqlcmd와 SSMS는 GO를, mysql -G는 문 중간의 clear·go·system을 줄 첫머리에서 읽는다. 문서의 글이 줄을 시작하지 못하면 읽을 수 없다
+    it("SQL Server와 MySQL은 따옴표 밖의 줄바꿈을 빈칸으로 바꿔 줄 첫머리의 명령이 되지 못한다", async () => {
+      const text = "c > 0 AND\nGO\nclear\n  :r x.sql\n!!id\nc <> 'a\nb'";
+      for (const d of ["mssql", "mysql"] as const) {
+        for (const run of both(at["표 CHECK"](text), d)) expect(await run(), d).toContain("c > 0 AND GO clear   :r x.sql !!id c <> 'a\nb'");
+        // 줄만 다르게 나눈 식은 바뀐 것이 아니다
+        expect(await buildMigration(at["표 CHECK"]("c > 0\nAND c < 9"), at["표 CHECK"]("c > 0 AND c < 9"), d, { source: "a", base: "b", createdAt: "c" })).toContain("바뀐 것이 없습니다");
+      }
+      // PostgreSQL은 줄을 바꿔 적은 두 문자열만 하나로 잇는다. 빈칸으로 바꾸면 문법 오류가 된다
+      for (const run of both(at.기본값("'a'\n'b'"), "postgres")) expect(await run()).toContain("DEFAULT ('a'\n'b')");
     });
 
     // psql은 NUL에서 줄을 자른다. 노트의 닫는 따옴표가 사라져 다음 노트에 적은 문이 실행됐다

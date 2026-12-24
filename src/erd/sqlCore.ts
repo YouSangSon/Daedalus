@@ -2,7 +2,7 @@
 // @dbml/core는 SQL 방언 파서 때문에 15MB가 넘어(M2 측정) 처음 쓸 때 불러온다.
 import type { NormalizedModel } from "@dbml/core";
 import { describeError, type SqlDialect, type SqlSource } from "./exportErd.ts";
-import { assertFragment, assertFragments, assertNoNul } from "./migrate/fragments.ts";
+import { assertNoNul, cleanFragments, fragment } from "./migrate/fragments.ts";
 import { assertIndexType, type NormalizedModel as SnapshotModel } from "./migrate/snapshot.ts";
 import { inBlock } from "./migrate/sql/oracle.ts";
 import { incrementType, pgType } from "./migrate/sql/postgres.ts";
@@ -12,8 +12,8 @@ type Core = Awaited<ReturnType<typeof loadCore>>;
 // @dbml/core는 이름을 이스케이프하지 않고 따옴표로 감싸기만 한다. 이 문자가 이름에 있으면 이름이 끊겨 나머지가 SQL이 된다
 const CLOSES_NAME: Record<SqlDialect, string> = { postgres: '"', mysql: "`", mssql: "]", oracle: '"' };
 
-/** 내보내면 뜻이 바뀌거나 다른 문이 섞이는 이름·타입·식·인덱스 종류·예시 데이터(records)를 막는다 */
-function assertExportable(m: NormalizedModel, dialect: SqlDialect, { isNumericType, isBinaryType, isEndpointManySide }: Core) {
+/** 내보내면 뜻이 바뀌거나 다른 문이 섞이는 이름·타입·식·인덱스 종류·예시 데이터(records)를 막는다. 타입과 식은 한 줄로 바꿔 놓는다 */
+function prepare(m: NormalizedModel, dialect: SqlDialect, { isNumericType, isBinaryType, isEndpointManySide }: Core) {
   assertNoNul(m);
   const check = (name: string | null | undefined, char: string) => {
     if (name?.includes(char)) throw new Error(`이름 ${JSON.stringify(name)}에 ${char} 문자가 있어 이 방언으로 내보낼 수 없습니다`);
@@ -31,7 +31,7 @@ function assertExportable(m: NormalizedModel, dialect: SqlDialect, { isNumericTy
     }
   }
   for (const i of Object.values(m.indexes)) assertIndexType(i.type);
-  assertFragments(m as unknown as SnapshotModel, dialect);
+  cleanFragments(m as unknown as SnapshotModel, dialect);
   // 다대다의 연결 표에는 키의 타입이 그대로 들어간다. enum을 타입으로 만드는 방언은 PostgreSQL뿐이다
   if (dialect !== "postgres") {
     for (const r of Object.values(m.refs)) {
@@ -43,8 +43,9 @@ function assertExportable(m: NormalizedModel, dialect: SqlDialect, { isNumericTy
   // @dbml/core는 숫자·이진 컬럼의 값을 따옴표 없이 쓴다
   for (const r of Object.values(m.records)) {
     if (r.example) continue; // 내보내지 않는다
-    for (const { value, type } of r.values.flat()) {
-      if (type === "expression") assertFragment(`${r.tableName}의 예시 데이터`, String(value), dialect, "type");
+    for (const cell of r.values.flat()) {
+      const { value, type } = cell;
+      if (type === "expression") cell.value = fragment(`${r.tableName}의 예시 데이터`, String(value), dialect, "type");
       if (value === null || type === "expression") continue;
       const ok = isNumericType(type)
         ? /^(true|false)$/i.test(String(value)) || (String(value).trim() !== "" && Number.isFinite(Number(value)))
@@ -92,7 +93,7 @@ export async function dbmlToSql(dbml: string, dialect: SqlDialect): Promise<stri
   const core = await loadCore();
   try {
     const model = new core.Parser().parse(dbml, "dbmlv2").normalize();
-    assertExportable(model, dialect, core);
+    prepare(model, dialect, core);
     if (dialect === "postgres") return postgresSql(model, core);
     return dialect === "oracle" ? oracleSql(model, core) : core.ModelExporter.export(model, dialect);
   } catch (e) {
