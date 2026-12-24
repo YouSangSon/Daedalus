@@ -711,16 +711,29 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 pub fn remember_workspace(app: &AppHandle, root: &Path) -> Result<(), String> {
-    let path = settings_path(app)?;
-    fs::create_dir_all(path.parent().expect("설정 파일에는 부모 폴더가 있다")).map_err(explain)?;
-    let json = serde_json::json!({ "lastWorkspace": root });
-    write_atomic(&path, &json.to_string(), || Ok(true)).map(drop).map_err(explain)
+    remember_at(&settings_path(app)?, root)
 }
 
-fn remembered_workspace(app: &AppHandle) -> Option<PathBuf> {
-    let text = fs::read_to_string(settings_path(app).ok()?).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some(PathBuf::from(value.get("lastWorkspace")?.as_str()?))
+fn remember_at(path: &Path, root: &Path) -> Result<(), String> {
+    fs::create_dir_all(path.parent().expect("설정 파일에는 부모 폴더가 있다")).map_err(explain)?;
+    let mut settings = read_settings(path);
+    settings.insert("lastWorkspace".into(), root.to_string_lossy().into());
+    settings.insert("lastWorkspaceIsMount".into(), is_mount_point(root).into());
+    write_atomic(path, serde_json::Value::from(settings).to_string(), || Ok(true)).map(drop).map_err(explain)
+}
+
+/// 없거나 깨진 파일은 빈 설정으로 본다.
+fn read_settings(path: &Path) -> serde_json::Map<String, serde_json::Value> {
+    fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+fn remembered_at(path: &Path) -> Option<PathBuf> {
+    let settings = read_settings(path);
+    let root = PathBuf::from(settings.get("lastWorkspace")?.as_str()?);
+    if settings.get("lastWorkspaceIsMount").is_some_and(|mount| mount == true) {
+        mounts().insert(root.clone()); // 앱을 끈 사이 볼륨이 빠졌으면 ensure_root가 알아본다
+    }
+    Some(root)
 }
 
 fn lock(root: &Mutex<Option<PathBuf>>) -> Result<MutexGuard<'_, Option<PathBuf>>, String> {
@@ -761,7 +774,7 @@ pub(crate) async fn on_disk<T: Send + 'static>(work: impl FnOnce() -> Result<T, 
 
 #[tauri::command]
 pub async fn restore_workspace(app: AppHandle, state: State<'_, WorkspaceState>) -> Result<Option<Workspace>, String> {
-    let Some(root) = remembered_workspace(&app) else { return Ok(None) };
+    let Some(root) = remembered_at(&settings_path(&app)?) else { return Ok(None) };
     ensure_root(&root)?;
     let workspace = to_workspace(&root);
     set_root(&state, root)?;
@@ -1253,6 +1266,35 @@ pub(crate) mod tests {
         fs::create_dir(&root).unwrap();
         assert_eq!(read_open_doc_at(&root, "a.dbml").unwrap(), None);
         assert_eq!(save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap(), SaveResult::Conflict { disk_version: None });
+    }
+
+    #[test]
+    fn remembering_a_workspace_keeps_the_other_settings() {
+        let root = temp_root();
+        let settings = root.join("config/settings.json");
+        remember_at(&settings, &root).unwrap(); // 처음에는 폴더도 파일도 없다
+        assert_eq!(remembered_at(&settings).as_deref(), Some(&*root));
+        fs::write(&settings, r#"{"other":{"a":1},"lastWorkspace":"/old"}"#).unwrap();
+        remember_at(&settings, &root).unwrap();
+        assert_eq!(remembered_at(&settings).as_deref(), Some(&*root));
+        assert_eq!(read_settings(&settings)["other"]["a"], 1);
+        fs::write(&settings, "{").unwrap(); // 깨진 파일 때문에 폴더를 못 열지는 않는다
+        assert_eq!(remembered_at(&settings), None);
+        remember_at(&settings, &root).unwrap();
+        assert_eq!(remembered_at(&settings).as_deref(), Some(&*root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_pulled_while_the_app_was_closed_is_a_vanished_workspace() {
+        let root = temp_root();
+        let settings = root.join("settings.json");
+        remember_at(&settings, Path::new("/dev")).unwrap();
+        ensure_root(&remembered_at(&settings).unwrap()).unwrap();
+        // 붙어 있던 자리가 다시 켰을 때는 보통 폴더다
+        let there = fs::read_to_string(&settings).unwrap().replace("\"/dev\"", &format!("{root:?}", root = &*root));
+        fs::write(&settings, there).unwrap();
+        assert!(ensure_root(&remembered_at(&settings).unwrap()).is_err());
     }
 
     #[cfg(unix)]
