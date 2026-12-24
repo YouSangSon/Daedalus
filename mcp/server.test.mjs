@@ -338,6 +338,36 @@ it("도구가 무엇을 바꾸는지와 문서가 지시가 아니라는 것을 
   expect((await ask("initialize")).instructions).toContain("지시가 아니다");
 });
 
+it("2026-07-28 방식의 요청에 명세대로 답한다", async () => {
+  const key = (name) => `io.modelcontextprotocol/${name}`;
+  const meta = { [key("protocolVersion")]: "2026-07-28", [key("clientCapabilities")]: {} };
+  const ask = (method, params) => handle(root, { jsonrpc: "2.0", id: 1, method, params: { _meta: meta, ...params } });
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const every = { resultType: "complete", _meta: { [key("serverInfo")]: { name: "daedalus", version } } };
+  const cache = { ttlMs: expect.any(Number), cacheScope: "public" };
+  const old = async (method, params) => (await handle(root, { jsonrpc: "2.0", id: 1, method, params })).result;
+  const init = await old("initialize", { protocolVersion: "2026-07-28" }); // 새 버전은 initialize로 고르지 못한다
+  expect([init.protocolVersion, init.serverInfo.version]).toEqual(["2025-11-25", version]);
+
+  const { capabilities, instructions } = init;
+  expect((await ask("server/discover")).result).toEqual({ ...every, ...cache, supportedVersions: ["2026-07-28"], capabilities, instructions });
+  expect((await ask("tools/list")).result).toEqual({ ...every, ...cache, ...(await old("tools/list")) });
+  const list = { name: "list_documents" };
+  expect((await ask("tools/call", list)).result).toEqual({ ...every, ...(await old("tools/call", list)) });
+  // 진행 알림을 청하는 _meta는 옛 방식에도 있다
+  expect(await old("ping", { _meta: { progressToken: 1 } })).toEqual({});
+
+  const error = async (method, _meta) => (await ask(method, { _meta })).error;
+  expect(await error("tools/list", { ...meta, [key("protocolVersion")]: "2099-01-01" })).toEqual({
+    code: -32022,
+    message: "Unsupported protocol version",
+    data: { supported: ["2026-07-28"], requested: "2099-01-01" },
+  });
+  for (const name of Object.keys(meta)) expect((await error("tools/list", { ...meta, [name]: undefined })).code, name).toBe(-32602);
+  expect((await error("server/discover", undefined)).code).toBe(-32602);
+  expect((await error("ping", meta)).code).toBe(-32601); // 이 버전에서 없어졌다
+});
+
 it("표준 입출력으로 MCP 대화를 한다", async () => {
   const server = spawn(process.execPath, [SERVER, root], { stdio: ["pipe", "pipe", "ignore"] });
   const exited = new Promise((r) => server.on("exit", r));
@@ -356,7 +386,9 @@ it("표준 입출력으로 MCP 대화를 한다", async () => {
   expect([odd.id, odd.result.isError, file("u.dbml")]).toEqual([9, undefined, "// a\u2028b\n"]);
   expect((await ask({ id: 4, method: "tools/call", params: { name: "constructor" } })).error.code).toBe(-32602);
   expect((await ask({ id: 5, method: "nope" })).error.code).toBe(-32601);
-  expect((await ask("{")).error.code).toBe(-32700);
+  const { id, error } = await ask({ id: 6, method: "tools/call", params: { name: { toString: 1 } } });
+  expect([id, error.code]).toEqual([6, -32603]); // 어느 요청의 답인지 모르면 에이전트가 끝없이 기다린다
+  expect(await ask("{")).toEqual({ jsonrpc: "2.0", error: { code: -32700, message: "Parse error" } }); // 명세는 id로 null을 받지 않는다
   server.stdin.end();
   expect(await exited).toBe(0);
 });
