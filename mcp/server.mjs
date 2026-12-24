@@ -207,8 +207,13 @@ function newerFormat(rel, text) {
 /** 덮어쓰면 안 되는 파일이면 이유를 던진다. */
 async function checkReplaceable(root, rel) {
   const file = await readBytes(root, rel);
-  const newer = file && newerFormat(rel, new TextDecoder().decode(file.bytes));
+  if (!file) return;
+  const newer = newerFormat(rel, new TextDecoder().decode(file.bytes));
   if (newer) throw new Error(`저장하지 않았습니다. ${rel}을(를) 덮으면 내용을 잃을 수 있습니다. ${newer}`);
+  // 이름을 바꿔 넣는 저장에는 파일의 쓰기 권한이 필요 없어, 묻지 않으면 읽기 전용 파일도 바뀐다
+  await fs.access(join(root, rel), constants.W_OK).catch(() => {
+    throw new Error(`저장하지 않았습니다. 읽기 전용 파일입니다: ${rel}. 다른 이름으로 저장하거나, 고쳐도 되는지 사용자에게 물어보세요`);
+  });
 }
 
 /** 앱이 열 수 없는 내용이면 이유를 돌려준다. */

@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, promises, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, promises, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, parse, win32 } from "node:path";
 import { createInterface } from "node:readline";
@@ -123,6 +123,16 @@ it("앱이 열지 못할 내용은 저장하지 않는다", async () => {
   expect(problemOf("a.drawio", `${"<!---->".repeat(26)}<svg/>`)).not.toBeNull();
   expect(performance.now() - start).toBeLessThan(500); // 고치기 전에는 1초쯤 걸렸고 주석 하나마다 두 배가 됐다
   expect(problemOf("a.dbml.layout.json", '{"version":9}')).not.toBeNull();
+});
+
+it("읽기 전용 파일은 고치지 않는다", async () => {
+  writeFileSync(join(root, "a.dbml"), USERS);
+  chmodSync(join(root, "a.dbml"), 0o444); // Windows에서는 읽기 전용 속성이 된다
+  const saved = await call("save_document", { path: "a.dbml", text: "", base_version: versionIn(await call("read_document", { path: "a.dbml" })) });
+  const left = [file("a.dbml"), statSync(join(root, "a.dbml")).mode & 0o222, readdirSync(root), readdirSync(history)];
+  chmodSync(join(root, "a.dbml"), 0o644); // Windows는 읽기 전용이면 시험 폴더를 지우지 못한다
+  expect(saved).toEqual({ error: true, text: expect.stringContaining("읽기 전용") });
+  expect(left).toEqual([USERS, 0, ["a.dbml"], []]);
 });
 
 it.each([
