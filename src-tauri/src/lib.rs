@@ -5,16 +5,21 @@ mod history;
 mod log;
 mod workspace;
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use tauri::menu::PredefinedMenuItem;
 use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-/// 프런트엔드가 종료 요청에 응답한 횟수. 응답하면 값이 바뀌어, 대기 중인 강제 종료가 무효가 된다.
 #[derive(Default)]
-struct QuitRequest(AtomicU64);
+struct QuitRequest {
+    /// 프런트엔드가 종료 요청에 응답한 횟수. 응답하면 값이 바뀌어, 대기 중인 강제 종료가 무효가 된다.
+    answered: AtomicU64,
+    forced: AtomicBool,
+}
 
 /// 프런트엔드가 응답하지 않을 때 강제로 끝내기까지 기다리는 시간.
 const QUIT_FALLBACK: Duration = Duration::from_secs(5);
@@ -31,11 +36,13 @@ fn request_quit<R: Runtime>(app: &AppHandle<R>) {
 
 /// 프런트엔드가 응답하지 않으면 끝낸다. 창 닫기 버튼도 화면이 저장한 뒤에 닫으므로, 화면이 멈추면 이것이 없이는 닫히지 않는다(DESIGN 41).
 fn force_quit_later<R: Runtime>(app: &AppHandle<R>) {
-    let answered = app.state::<QuitRequest>().0.load(Ordering::SeqCst);
+    let answered = app.state::<QuitRequest>().answered.load(Ordering::SeqCst);
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(QUIT_FALLBACK);
-        if app.state::<QuitRequest>().0.load(Ordering::SeqCst) == answered {
+        let request = app.state::<QuitRequest>();
+        if request.answered.load(Ordering::SeqCst) == answered {
+            request.forced.store(true, Ordering::SeqCst);
             log::write(&format!("프런트엔드가 {}초 안에 응답하지 않아 강제로 종료합니다", QUIT_FALLBACK.as_secs()));
             app.exit(0);
         }
@@ -49,7 +56,52 @@ fn quit(app: AppHandle) {
 
 #[tauri::command]
 fn cancel_quit(request: State<'_, QuitRequest>) {
-    request.0.fetch_add(1, Ordering::SeqCst);
+    request.answered.fetch_add(1, Ordering::SeqCst);
+}
+
+/// 화면을 그리는 프로세스가 죽으면 창만 남고 내용이 빈다. 다시 띄운다. 곧바로 또 죽으면 되풀이하지 않고 알린다.
+fn screen_died(webview: &tauri::Webview, reloadable: bool) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).replace(Instant::now());
+    log::screen_died();
+    if reloadable && last.is_none_or(|last| last.elapsed() > Duration::from_secs(30)) {
+        let webview = webview.clone();
+        // 웹뷰가 부른 처리기 안에서는 다시 띄우지 못할 수 있어 끝난 뒤에 한다
+        std::thread::spawn(move || {
+            if let Err(e) = webview.reload() {
+                log::write(&format!("화면을 다시 띄우지 못했습니다: {e}"));
+            }
+        });
+    } else {
+        webview.dialog().message("화면이 멈춰 다시 띄우지 못했습니다. 창을 닫고 앱을 다시 켜 주세요.").kind(MessageDialogKind::Error).show(|_| {});
+    }
+}
+
+/// Windows에서는 Tauri가 화면 프로세스의 죽음을 알려 주지 않아 직접 듣는다.
+#[cfg(windows)]
+fn watch_screen(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED as BROWSER, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED as RENDERER,
+    };
+    let webview = window.as_ref().clone();
+    window.with_webview(move |inner| {
+        let handler = webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let mut kind = BROWSER;
+            if let Some(args) = args {
+                // SAFETY: 웹뷰가 넘긴 살아 있는 객체에 종류를 묻는다
+                unsafe { args.ProcessFailedKind(&mut kind) }?;
+            }
+            // 브라우저 프로세스가 죽으면 웹뷰까지 닫혀 다시 띄울 수 없다. 나머지는 웹뷰가 스스로 되살린다
+            if kind == RENDERER || kind == BROWSER {
+                screen_died(&webview, kind == RENDERER);
+            }
+            Ok(())
+        }));
+        // SAFETY: with_webview가 웹뷰를 만든 스레드에서 부른다
+        if let Err(e) = unsafe { inner.controller().CoreWebView2().and_then(|core| core.add_ProcessFailed(&handler, &mut 0)) } {
+            log::write(&format!("화면 프로세스를 지켜보지 못합니다: {e}"));
+        }
+    })
 }
 
 /// 주소는 기본 브라우저로, 파일은 기본 앱으로 연다. 화면이 대상을 정하지 못하게 Rust가 정한 것만 넘긴다.
@@ -167,6 +219,14 @@ fn is_app_url(url: &tauri::Url, dev: bool) -> bool {
     }
 }
 
+/// 기록에 남길 주소. 물음표 뒤에는 개인 정보가, `data:` 뒤에는 내용이 들어 있을 수 있다.
+fn brief(url: &tauri::Url) -> String {
+    match url.scheme() {
+        "http" | "https" => url.origin().ascii_serialization() + url.path(),
+        other => format!("{other}:"),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -178,6 +238,8 @@ pub fn run() {
             let _ = window.set_focus();
         }
     }));
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| screen_died(webview, true));
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -185,7 +247,7 @@ pub fn run() {
                 .on_navigation(|_, url| {
                     let allowed = is_app_url(url, cfg!(dev));
                     if !allowed {
-                        log::write(&format!("앱 밖으로의 이동을 막았습니다: {url}"));
+                        log::warn(&format!("앱 밖으로의 이동을 막았습니다: {}", brief(url)));
                     }
                     allowed
                 })
@@ -195,6 +257,10 @@ pub fn run() {
         .manage(QuitRequest::default())
         .setup(|app| {
             log::init(app.handle());
+            #[cfg(windows)]
+            if let Some(Err(e)) = app.get_webview_window("main").map(|window| watch_screen(&window)) {
+                log::write(&format!("화면 프로세스를 지켜보지 못합니다: {e}"));
+            }
             history::clean_up(app.handle());
             Ok(())
         })
@@ -234,18 +300,25 @@ pub fn run() {
             open_feedback_page,
             mcp_server_path,
             open_licenses,
+            log::last_run_crashed,
             log::log_error,
             log::open_log,
             quit,
             cancel_quit,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            // 화면이 멈춰 강제로 끝낼 때는 종료 줄을 남기지 않는다. 다음에 켤 때 화면이 같은 문서를 곧바로 열어 또 멈추지 않게 한다
+            if let tauri::RunEvent::Exit = event && !app.state::<QuitRequest>().forced.load(Ordering::SeqCst) {
+                log::stop();
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_app_url;
+    use super::{brief, is_app_url};
 
     fn allowed(url: &str) -> bool {
         is_app_url(&url.parse().unwrap(), false)
@@ -270,5 +343,13 @@ mod tests {
         ] {
             assert!(!allowed(outside), "{outside}");
         }
+    }
+
+    #[test]
+    fn blocked_addresses_are_logged_without_their_contents() {
+        let brief = |url: &str| brief(&url.parse().unwrap());
+        assert_eq!(brief("https://me:pw@example.com:8443/a/b?token=secret#part"), "https://example.com:8443/a/b");
+        assert_eq!(brief("data:text/html,secret"), "data:");
+        assert_eq!(brief("file:///Users/me/a.dbml"), "file:");
     }
 }

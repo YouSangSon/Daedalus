@@ -289,7 +289,7 @@ fn write_atomic_with(
             // Windows는 폴더를 파일처럼 열어 fsync할 수 없다.
             #[cfg(unix)]
             match fs::File::open(dir).and_then(|d| flush(&d, &full_sync)) {
-                Err(e) if !sync_unsupported(&e) => crate::log::write(&format!("폴더 fsync 실패(저장은 완료): {e}")),
+                Err(e) if !sync_unsupported(&e) => crate::log::warn(&format!("폴더 fsync 실패(저장은 완료): {e}")),
                 _ => {}
             }
             Ok(version)

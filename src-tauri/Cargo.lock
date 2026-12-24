@@ -686,7 +686,9 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
  "time",
+ "webview2-com",
  "windows-sys 0.61.2",
+ "windows-version",
 ]
 
 [[package]]
