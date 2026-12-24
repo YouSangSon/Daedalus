@@ -1,0 +1,50 @@
+# 시험과 알려진 취약점 검사. push, PR, 매주 돌고, 설치 파일을 만들기 전에도 windows.yml이 부른다.
+# 모르는 사람의 PR에서도 돌므로 읽기 권한만 쓰고 비밀 값과 캐시를 쓰지 않는다.
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 0 * * 1" # 월요일 09:17(한국). 코드가 그대로여도 취약점은 새로 알려진다
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash # Windows에서도 같은 셸을 쓴다
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npx --yes pnpm@10.33.0 audit --prod
+      - if: ${{ !cancelled() }}
+        run: node scripts/vulnerabilities.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # 권고를 읽는 횟수 제한 때문에 쓴다
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm exec tsc --noEmit
+      - if: ${{ !cancelled() }}
+        run: pnpm test
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
