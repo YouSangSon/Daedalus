@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, promises, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, promises, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { createInterface } from "node:readline";
@@ -59,19 +59,24 @@ it("고치기 전 내용을 앱의 이전 버전 자리에 남긴다", async () 
   expect([more, first, kept(first), kept(first, ".layout.json"), kept(second)]).toEqual([[], expect.stringMatching(/^\d{13}$/), USERS, '{"version":1,"tables":{}}', "// 1\n"]);
   if (process.platform !== "win32") expect(statSync(join(history, root)).mode & 0o777).toBe(0o700);
   // 저장하지 못했으면 같은 내용이 또 남지 않는다
-  for (let i = 0; i < 2; i++) expect((await call("save_document", { path: "db/a.dbml", text: "", base_version: "0-0" })).error).toBe(true);
+  for (let i = 0; i < 2; i++) expect((await call("save_document", { path: "db/a.dbml", text: "// 3\n", base_version: "0-0" })).error).toBe(true);
   expect(versions().length).toBe(3);
+  // 크게 줄기 직전의 것에만 표시한다. 이미 남긴 내용이면 그 버전에 표시한다
+  const marked = () => versions().filter((at) => existsSync(join(history, root, "db/a.dbml", at, "before-shrink")));
+  expect(marked()).toEqual([first]); // USERS(긴 내용) 다음에 "// 1"이 왔다
+  expect((await save("")).error).toBe(false);
+  expect([versions().length, marked()]).toEqual([3, [first, versions()[2]]]);
 });
 
-it("이전 버전을 남기지 못해도 저장한다", async () => {
+it("이전 버전을 남기지 못해도 저장하고, 되돌릴 수 없다고 알린다", async () => {
   await call("save_document", { path: "a.dbml", text: USERS });
   rmSync(history, { recursive: true });
   writeFileSync(history, "폴더가 아니다");
-  const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const saved = await call("save_document", { path: "a.dbml", text: "", base_version: versionIn(await call("read_document", { path: "a.dbml" })) });
   expect([saved.error, file("a.dbml")]).toEqual([false, ""]);
-  expect(log.mock.calls[0][0]).toContain("이전 버전을 남기지 못했습니다");
-  log.mockRestore();
+  expect(saved.text).toContain("이전 버전에 남기지 못했습니다");
+  // version 줄은 그대로라 이어서 저장할 수 있다
+  expect((await call("save_document", { path: "a.dbml", text: USERS, base_version: versionIn(saved) })).error).toBe(false);
 });
 
 // src-tauri의 history.rs와 drafts.rs도 같은 자리를 검사한다

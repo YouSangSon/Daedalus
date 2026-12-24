@@ -141,11 +141,15 @@ export function versionsDir(history, root, doc, p = path) {
   return p.join(history, encoded, root.slice(drive.length), doc);
 }
 
+// history.rs의 SHRANK, shrinks와 같다. 크게 줄기 직전의 버전은 앱이 솎아 내지 않고 목록에도 표시한다
+const SHRANK = "before-shrink";
+const shrinks = (from, to) => to * 4 < from * 3;
+
 /**
- * 저장이 덮을 내용을 남긴다. 에이전트의 저장은 파일을 통째로 바꾸므로 앱의 자동 저장과 달리 간격을 두지 않는다.
+ * 저장이 덮을 내용을 남긴다. next는 쓸 내용의 크기다. 에이전트의 저장은 파일을 통째로 바꾸므로 앱의 자동 저장과 달리 간격을 두지 않는다.
  * 오래된 버전은 앱이 켤 때와 하루마다 솎아 낸다.
  */
-async function keepVersion(history, root, rel) {
+async function keepVersion(history, root, rel, next) {
   const doc = rel.replace(/\.layout\.json$/, "");
   const dir = versionsDir(history, root, doc);
   // 문서를 마지막에 쓴다. 쓰다 죽어 문서가 없는 버전은 앱의 목록에 나오지 않는다
@@ -154,13 +158,16 @@ async function keepVersion(history, root, rel) {
   const now = await read(root, parts.map((p) => p.from));
   if (now.at(-1) === null) return;
   const last = ((await fs.readdir(dir).catch(orMissing)) ?? []).filter((name) => /^\d{13}$/.test(name)).sort().at(-1);
-  if (last) {
-    const kept = await read(join(dir, last), parts.map((p) => p.to));
-    if (now.every((bytes, i) => (bytes && kept[i] ? bytes.equals(kept[i]) : bytes === kept[i]))) return;
+  const kept = last && (await read(join(dir, last), parts.map((p) => p.to)));
+  const same = kept && now.every((bytes, i) => (bytes && kept[i] ? bytes.equals(kept[i]) : bytes === kept[i]));
+  const version = same ? last : String(Date.now());
+  const mark = (at) => fs.writeFile(join(dir, at, SHRANK), "");
+  if (!same) {
+    await fs.mkdir(join(dir, version), { recursive: true, mode: 0o700 });
+    for (const [i, { to }] of parts.entries()) if (now[i]) await saveDoc(join(dir, version), to, now[i], null);
+    if (kept?.at(-1) && shrinks(kept.at(-1).length, now.at(-1).length)) await mark(last);
   }
-  const version = join(dir, String(Date.now()));
-  await fs.mkdir(version, { recursive: true, mode: 0o700 });
-  for (const [i, { to }] of parts.entries()) if (now[i]) await saveDoc(version, to, now[i], null);
+  if (rel === doc && shrinks(now.at(-1).length, next)) await mark(version);
 }
 
 async function listDocs(root) {
@@ -258,8 +265,11 @@ const TOOLS = {
     run: async (root, { path, text, base_version }, history) => {
       const problem = problemOf(path, text);
       if (problem) throw new Error(`저장하지 않았습니다. 내용에 문제가 있습니다.\n${problem}`);
-      await keepVersion(history, root, path).catch((e) => console.error(`${path}의 이전 버전을 남기지 못했습니다: ${e.message}`));
-      return `저장했습니다\nversion: ${await saveDoc(root, path, text, base_version ?? null)}`;
+      const unkept = await keepVersion(history, root, path, Buffer.byteLength(text)).then(
+        () => "",
+        (e) => `\n고치기 전 내용을 이전 버전에 남기지 못했습니다. 되돌릴 수 없으니 사용자에게 알려 주세요: ${e.message}`,
+      );
+      return `저장했습니다\nversion: ${await saveDoc(root, path, text, base_version ?? null)}${unkept}`;
     },
   },
   check_document: {

@@ -225,6 +225,8 @@ pub fn run() {
             history::list_versions,
             history::read_version,
             history::restore_version,
+            history::keep_version,
+            history::clear_versions,
             dialogs::pick_workspace,
             dialogs::import_sql_file,
             dialogs::export_file,

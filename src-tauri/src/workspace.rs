@@ -43,6 +43,16 @@ pub enum SaveResult {
     Conflict { disk_version: Option<String> },
 }
 
+/// 저장 명령이 돌려주는 값
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved {
+    #[serde(flatten)]
+    result: SaveResult,
+    /// 저장은 했지만 덮은 내용을 이전 버전에 남기지 못한 이유
+    history_error: Option<String>,
+}
+
 /// 열린 작업 폴더. 저장하는 동안 잠가서 앱 안의 저장끼리는 "버전 확인 → 쓰기"가 끼어들지 않게 한다.
 #[derive(Default)]
 pub struct WorkspaceState(pub Mutex<Option<PathBuf>>);
@@ -589,14 +599,15 @@ pub async fn save_doc(
     base_version: Option<String>,
     root: Option<String>, // 이 작업 폴더일 때만 저장한다. 오래 걸린 일이 그 사이 연 다른 폴더를 고치지 않게
     replacing: Option<bool>, // 충돌에서 내 내용으로 덮는다
-) -> Result<SaveResult, String> {
+) -> Result<Saved, String> {
     let guard = open_root(&state)?;
     let current = guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?;
     if root.is_some_and(|root| root != current.to_string_lossy()) {
         return Err("작업 폴더가 바뀌어 저장하지 않았습니다".into());
     }
-    crate::history::before_save(&app, current, &path, replacing == Some(true))?;
-    save_doc_at(current, &path, &text, base_version.as_deref())
+    let history_error = crate::history::before_save(&app, current, &path, text.len(), replacing == Some(true))?;
+    let result = save_doc_at(current, &path, &text, base_version.as_deref())?;
+    Ok(Saved { result, history_error })
 }
 
 #[cfg(test)]
