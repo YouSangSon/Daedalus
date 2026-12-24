@@ -52,7 +52,8 @@ export const typeOf = (c: ColumnSnap) => `${c.typeSchema ?? ""}.${c.type}`.toLow
 const enumKey = (e: EnumSnap) => `${e.schema}.${e.name}`;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const indexId = (i: IndexSnap) => i.name ?? `${i.unique}|${i.type ?? ""}|${i.columns.map((c) => `${c.expression ? "(" + c.value + ")" : c.value}${c.desc ? " desc" : ""}`).join(",")}`;
-const fkId = (f: ForeignKeySnap) => f.name ?? `${tableKey(f.table)}(${f.columns})>${tableKey(f.refTable)}(${f.refColumns})`;
+// PostgreSQL의 제약 이름은 표 안에서만 유일하다. 이름만으로 맞추면 다른 표의 같은 이름 외래키가 사라진다
+const fkId = (f: ForeignKeySnap) => `${tableKey(f.table)}${f.name === undefined ? `(${f.columns})>${tableKey(f.refTable)}(${f.refColumns})` : `.${f.name}`}`;
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
 
 /**

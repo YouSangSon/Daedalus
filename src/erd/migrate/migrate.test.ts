@@ -1,6 +1,7 @@
 import { Parser } from "@dbml/core";
 import { buildMigration } from ".";
 import { describe, expect, it } from "vitest";
+import { dbmlToSql } from "../sqlCore";
 import { diffSchemas, mentions, type Change } from "./diff";
 import { snapshot, type NormalizedModel } from "./snapshot";
 import { migrationSql, type SqlDialect } from "./sql/index";
@@ -113,6 +114,79 @@ describe("변경 목록", () => {
     const changes = pair("drop-table").diff.changes;
     expect(changes.find((c) => c.op === "dropForeignKey")?.becauseOf).toBe("public.users");
     expect(changes.find((c) => c.op === "dropTable")).toBeDefined();
+  });
+});
+
+describe("이름이 같은 외래키", () => {
+  const tables = ["users", "orders", "invoices"].map((t) => `Table ${t} {\n  id int [pk]\n  user_id int\n}\n`).join("");
+  const refs = (orders: string | null, invoices: string | null) =>
+    tables + [["orders", orders], ["invoices", invoices]].map(([t, set]) => (set === null ? "" : `Ref fk_user: ${t}.user_id > users.id${set}\n`)).join("");
+  const both = refs("", "");
+  const statements = (sql: string, re: RegExp) => live(sql).split("\n").filter((l) => re.test(l));
+
+  it.each(DIALECTS)("%s: 표가 다르면 서로 다른 외래키다", (d) => {
+    expect(statements(sqlFrom(tables, both, d), /ADD CONSTRAINT/)).toHaveLength(2);
+    expect(statements(sqlFrom(both, tables, d), /DROP (CONSTRAINT|FOREIGN KEY)/)).toHaveLength(2);
+    const drop = statements(sqlFrom(both, refs(null, ""), d), /DROP (CONSTRAINT|FOREIGN KEY)|ADD CONSTRAINT/);
+    expect(drop).toHaveLength(1);
+    expect(drop[0]).toMatch(/orders.*DROP/);
+    const cascade = statements(sqlFrom(both, refs(" [delete: cascade]", ""), d), /DROP (CONSTRAINT|FOREIGN KEY)|ADD CONSTRAINT/);
+    expect(cascade).toEqual([expect.stringMatching(/orders.*DROP/), expect.stringMatching(/orders.*ADD CONSTRAINT.*ON DELETE CASCADE/)]);
+  });
+});
+
+// 스키마를 비교하는 쪽이 어떤 속성을 통째로 놓치면 "바뀐 것이 없습니다"가 나온다. 내보내기와 견주어 그런 구멍을 찾는다
+describe("한 줄씩 지운 문서", () => {
+  const DOC = `Enum st {
+  a
+  b
+}
+Table users [note: '표'] {
+  id int [pk, increment]
+  code varchar(10) [unique, not null, default: 'x', note: '메모']
+  s st [not null, default: 'a']
+  age int [check: \`age > 0\`]
+}
+Table orders {
+  id int [pk]
+  user_id int [not null]
+  invoice_id int
+  indexes {
+    user_id [name: 'ix_user']
+    (user_id, invoice_id) [unique]
+  }
+  checks {
+    \`id > 0\` [name: 'ck_id']
+    \`id < 100\`
+  }
+}
+Table invoices {
+  id int [pk]
+  user_id int
+}
+Ref fk_user: orders.user_id > users.id [delete: cascade, update: cascade]
+Ref fk_user: invoices.user_id > users.id
+Ref: orders.invoice_id > invoices.id
+`;
+  /** 줄 하나, 또는 대괄호 안의 설정 하나를 뺀 문서들 */
+  const variants = DOC.split("\n").flatMap((line, i, all) => {
+    const put = (x: string[]) => [...all.slice(0, i), ...x, ...all.slice(i + 1)].join("\n");
+    const settings = /\[(.*)\]/.exec(line)?.[1].split(", ") ?? [];
+    const rest = (s: string) => settings.filter((x) => x !== s).join(", ");
+    return [{ what: line, text: put([]) }, ...settings.map((s) => ({ what: `${line} - ${s}`, text: put([line.replace(/ \[.*\]/, rest(s) && ` [${rest(s)}]`)]) }))];
+  });
+  const lines = (sql: string) => JSON.stringify(sql.split("\n").map((l) => l.replace(/,$/, "")).sort());
+
+  it.each(DIALECTS)("%s: 내보낸 SQL이 달라지면 마이그레이션도 비어 있지 않다", async (d) => {
+    const full = lines(await dbmlToSql(DOC, d));
+    let compared = 0;
+    for (const { what, text } of variants) {
+      const sql = await dbmlToSql(text, d).catch(() => null); // 중괄호 줄처럼 빼면 문서가 깨지는 줄
+      if (sql === null || lines(sql) === full) continue;
+      compared++;
+      for (const out of [sqlFrom(DOC, text, d), sqlFrom(text, DOC, d)]) expect(out, what).not.toContain("바뀐 것이 없습니다");
+    }
+    expect(compared).toBeGreaterThan(25);
   });
 });
 
