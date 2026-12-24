@@ -709,7 +709,7 @@ pub(crate) fn set_root(state: &WorkspaceState, root: PathBuf) -> Result<(), Stri
 
 /// 오래 기다릴 수 있는 디스크 일은 따로 둔 스레드에서 한다 (DESIGN 31.1). 명령을 처리하는 스레드는 CPU 수만큼이라,
 /// 끊긴 네트워크 드라이브의 문서를 몇 개만 다시 읽어도 모두 붙잡혀 로컬 디스크에 복구본을 쓰는 일까지 멈춘다.
-async fn on_disk<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+pub(crate) async fn on_disk<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
 }
 
@@ -810,6 +810,14 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("daedalus-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         fs::create_dir_all(&dir).unwrap();
         TempRoot(dir)
+    }
+
+    /// 시험 하나를 자식 프로세스로 다시 돌린다. 환경 변수나 강제 종료처럼 프로세스째 달라야 하는 것을 볼 때 쓴다.
+    pub(crate) fn run_again(test: &str, with: impl FnOnce(&mut std::process::Command) -> &mut std::process::Command) {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        let out = with(child.args([test, "--exact", "--nocapture"])).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("test result: ok. 1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
     }
 
     fn saved_version(r: SaveResult) -> String {
