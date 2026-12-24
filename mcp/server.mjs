@@ -18,6 +18,7 @@ import { parseDbml } from "../src/erd/parse.ts";
 const LAYOUT = ".dbml.layout.json";
 const EXTENSIONS = [LAYOUT, ".dbml", ".excalidraw", ".drawio"];
 const MAX_DEPTH = 8; // 앱의 문서 목록과 같다
+const MAX_MB = 50; // 앱이 여는 문서의 상한과 같다
 const isWindows = process.platform === "win32";
 
 // ---- 파일. 경로와 저장 규칙은 src-tauri/src/workspace.rs와 같다 ----
@@ -48,19 +49,27 @@ const orMissing = (e) => {
   if (e.code === "ENOENT") return null;
   throw e;
 };
-const versionOf = (stat) => `${stat.mtimeNs}-${stat.size}`;
-const diskVersion = async (path) => {
-  const stat = await fs.stat(path, { bigint: true }).catch(orMissing);
-  return stat && versionOf(stat);
-};
+const statOf = (path) => fs.stat(path, { bigint: true }).catch(orMissing);
+const versionOf = (stat) => stat && `${stat.mtimeNs}-${stat.size}`;
+const diskVersion = async (path) => versionOf(await statOf(path));
+
+/** 상한을 넘으면 이유. 1바이트만 넘어도 상한보다 커 보이게 올림한다. */
+function sizeProblem(bytes) {
+  const mb = Math.ceil((Number(bytes) / 1024 / 1024) * 10) / 10;
+  return mb > MAX_MB ? `파일이 너무 큽니다(${mb}MB). ${MAX_MB}MB까지 다룰 수 있습니다` : null;
+}
 
 /** 파일의 바이트와 버전. 없으면 null. */
 async function readBytes(root, rel) {
   const path = await resolveDoc(root, rel);
   // 읽는 도중 바뀌면 "새 버전 + 옛 내용"이 되어 다음 저장이 그 수정을 덮는다. 앞뒤 버전이 같을 때만 믿는다
   for (let i = 0; i < 3; i++) {
-    const version = await diskVersion(path);
-    if (version === null) return null;
+    const stat = await statOf(path);
+    if (!stat) return null;
+    if (!stat.isFile()) throw new Error(`파일이 아닙니다: ${rel}`); // 파이프를 읽으면 끝나지 않는다
+    const problem = sizeProblem(stat.size);
+    if (problem) throw new Error(`${problem}: ${rel}`);
+    const version = versionOf(stat);
     const bytes = await fs.readFile(path).catch(orMissing);
     if (bytes && (await diskVersion(path)) === version) return { bytes, version };
   }
@@ -204,8 +213,8 @@ async function checkReplaceable(root, rel) {
 
 /** 앱이 열 수 없는 내용이면 이유를 돌려준다. */
 export function problemOf(rel, text) {
-  const newer = newerFormat(rel, text);
-  if (newer) return newer;
+  const problem = sizeProblem(Buffer.byteLength(text)) ?? newerFormat(rel, text);
+  if (problem) return problem;
   if (rel.endsWith(LAYOUT)) return parseLayout(text) ? null : "위치 파일 형식이 아닙니다(version 1 또는 2인 JSON)";
   if (rel.endsWith(".dbml")) {
     const result = parseDbml(text);

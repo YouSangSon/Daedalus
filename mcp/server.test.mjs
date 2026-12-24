@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, promises, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, promises, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, parse, win32 } from "node:path";
 import { createInterface } from "node:readline";
@@ -25,14 +25,14 @@ const versionIn = (r) => /version: (\S+)/.exec(r.text)[1];
 const file = (rel) => readFileSync(join(root, rel), "utf8");
 const USERS = "Table users {\n  id int [pk]\n}\n";
 const SERVER = fileURLToPath(new URL("./server.mjs", import.meta.url));
-const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args]);
+const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", ...args]);
 /** 지금 파일이 든 커밋. */
 const commit = () => {
   git("init", "-q");
   git("add", "-A");
   git("commit", "-q", "--no-verify", "-m", "first");
 };
-const migrate = (base_commit = "HEAD") => call("migration_sql", { path: "a.dbml", dialect: "postgres", base_commit });
+const migrate = (path = "a.dbml") => call("migration_sql", { path, dialect: "postgres", base_commit: "HEAD" });
 /** 가짜 git. Windows는 셸 스크립트를 프로그램으로 실행하지 못한다. */
 const script = (path, body) => writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 
@@ -150,6 +150,19 @@ it("작업 폴더 밖, 숨은 폴더, 다른 종류의 파일은 다루지 않�
   for (const good of ["주문.dbml", "console.dbml", "com10.dbml"]) expect(windowsNameOk(good), good).toBe(true);
 });
 
+it("너무 큰 문서와 파일이 아닌 것은 읽지 않고 이유를 말한다", async () => {
+  for (const path of ["a.dbml", "a.excalidraw", "a.drawio"]) {
+    writeFileSync(join(root, path), "");
+    truncateSync(join(root, path), 50 * 1024 * 1024 + 1);
+    expect(await call("read_document", { path })).toEqual({ error: true, text: expect.stringMatching(/50\.1MB.*50MB까지/) });
+    expect((await call("save_document", { path, text: "", base_version: "0-0" })).text).toContain("50.1MB");
+  }
+  expect((await call("save_document", { path: "b.dbml", text: "/".repeat(50 * 1024 * 1024 + 1) })).text).toContain("50.1MB");
+  mkdirSync(join(root, "d.dbml"));
+  if (process.platform !== "win32") execFileSync("mkfifo", [join(root, "p.dbml")]); // 읽으면 쓰는 쪽을 끝없이 기다린다
+  for (const path of process.platform === "win32" ? ["d.dbml"] : ["d.dbml", "p.dbml"]) expect((await call("read_document", { path })).text).toContain("파일이 아닙니다");
+});
+
 it.skipIf(process.platform === "win32")("링크를 따라가지 않고 파일 권한을 지킨다", async () => {
   const outside = mkdtempSync(join(tmpdir(), "daedalus-mcp-out-"));
   try {
@@ -185,8 +198,8 @@ it("SQL로 바꾸고, SQL에서 가져오고, 커밋과 비교한다", async () 
   writeFileSync(join(root, "db/a.dbml"), "Table users {\n  id int [pk]\n  email text\n}\n");
   const args = { path: "db/a.dbml", dialect: "postgres" };
   expect((await call("migration_sql", { ...args, base_commit: "HEAD" })).text).toMatch(/ADD COLUMN "email"/);
-  for (const bad of [{}, { base_commit: "HEAD", base_path: "db/a.dbml" }, { base_commit: "--all" }, { base_commit: "nope" }]) {
-    expect((await call("migration_sql", { ...args, ...bad })).error).toBe(true);
+  for (const [bad, text] of [[{}, "하나만"], [{ base_commit: "HEAD", base_path: "db/a.dbml" }, "하나만"], [{ base_commit: "--all" }, "커밋 이름이 아닙니다"], [{ base_commit: "nope" }, "커밋을 찾지 못했습니다"]]) {
+    expect(await call("migration_sql", { ...args, ...bad })).toEqual({ error: true, text: expect.stringContaining(text) });
   }
 }, 20_000); // SQL 변환과 git을 실제로 실행해 기본 5초에 가깝다
 
@@ -216,31 +229,30 @@ it("남이 준 저장소의 설정과 PATH의 git을 실행하지 않는다", as
 }, 20_000); // git을 열 번쯤 실행한다
 
 it("git이 실패하면 이유를 말한다", async () => {
-  writeFileSync(join(root, "a.dbml"), Buffer.from([0x2f, 0x2f, 0xc1, 0xd6])); // CP949 주석
-  expect((await migrate()).text).toContain("UTF-8");
-  writeFileSync(join(root, "a.dbml"), USERS);
-  expect((await migrate()).text).toContain("Git 저장소가 아닙니다");
-  writeFileSync(join(root, "old.dbml"), Buffer.from([0x2f, 0x2f, 0xc1, 0xd6]));
+  const paths = ["old.dbml", "big.dbml", "new.dbml"];
+  const reset = () => paths.forEach((path) => writeFileSync(join(root, path), USERS));
+  reset();
+  expect((await migrate("new.dbml")).text).toContain("Git 저장소가 아닙니다");
+  writeFileSync(join(root, "old.dbml"), Buffer.from([0x2f, 0x2f, 0xc1, 0xd6])); // CP949로 쓴 "//주"
   writeFileSync(join(root, "big.dbml"), "/".repeat(10 * 1024 * 1024 + 1));
+  rmSync(join(root, "new.dbml"));
   commit();
-  for (const path of ["old.dbml", "big.dbml", "new.dbml"]) writeFileSync(join(root, path), USERS);
-  const reason = async (path) => (await call("migration_sql", { path, dialect: "postgres", base_commit: "HEAD" })).text;
-  expect(await reason("old.dbml")).toContain("UTF-8");
-  expect(await reason("big.dbml")).toContain("10MB");
-  expect(await reason("new.dbml")).toContain("HEAD에는 new.dbml가 없습니다");
-  expect((await migrate("nope")).text).toContain("커밋을 찾지 못했습니다: nope");
+  reset();
+  const reasons = ["UTF-8 텍스트 파일이 아닙니다", "10MB까지", "HEAD에는 new.dbml가 없습니다"];
+  expect(await Promise.all(paths.map(migrate))).toEqual(reasons.map((text) => ({ error: true, text: expect.stringContaining(text) })));
   appendFileSync(join(root, ".git/config"), "[core\n");
-  expect((await migrate()).text).toContain("bad config");
-}, 20_000); // git을 열 번쯤 실행한다
+  expect((await migrate("new.dbml")).text).toContain("bad config");
+}, 20_000); // git을 열 번 넘게 실행한다
 
 it.skipIf(process.platform === "win32")("소유자가 다른 저장소는 이유를 말하고, 끝나지 않는 git은 끊는다", async () => {
-  git("init", "-q");
+  for (const dir of ["objects", "refs"]) mkdirSync(join(root, ".git", dir), { recursive: true });
+  writeFileSync(join(root, ".git/HEAD"), "ref: refs/heads/main\n");
   const fake = join(root, "fake-git");
   script(fake, `GIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '${await gitPath()}' "$@"`);
   await expect(serverGit(root, ["rev-parse", "HEAD"], fake)).rejects.toThrow("소유자가");
   script(fake, `echo $$ > '${root}/pid'; exec sleep 60`);
   await expect(serverGit(root, ["rev-parse", "HEAD"], fake, 1000)).rejects.toThrow("1초 안에");
-  expect(() => process.kill(Number(file("pid")), 0)).toThrow("ESRCH");
+  if (existsSync(join(root, "pid"))) expect(() => process.kill(Number(file("pid")), 0)).toThrow("ESRCH"); // pid를 적기 전에 끊겼으면 남은 것도 없다
 });
 
 it("Windows에서는 정해진 위치의 git만 쓴다", async () => {
