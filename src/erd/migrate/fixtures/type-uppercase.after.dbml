@@ -1,0 +1,7 @@
+// 대문자로 적은 타입. PostgreSQL에서 "VARCHAR(255)"라는 이름으로 감싸면 실행되지 않는다
+Table users {
+  id BIGINT [pk]
+  code VARCHAR(255) [not null]
+  price DECIMAL(10,2) [not null, default: 0]
+  kind CHAR(3)
+}

@@ -1,0 +1,15 @@
+// 따옴표가 없으면 끊기는 enum 이름
+Enum "user-status" {
+  active
+  blocked
+}
+
+Table users {
+  id int [pk]
+  status "user-status" [not null, default: 'active']
+}
+
+Table logs {
+  id int [pk]
+  status "user-status"
+}

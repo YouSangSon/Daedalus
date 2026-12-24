@@ -2,16 +2,18 @@
 // @dbml/core는 SQL 방언 파서 때문에 15MB가 넘어(M2 측정) 처음 쓸 때 불러온다.
 import type { NormalizedModel } from "@dbml/core";
 import { describeError, type SqlDialect, type SqlSource } from "./exportErd.ts";
-import { assertIndexType } from "./migrate/snapshot.ts";
+import { assertFragment, assertFragments } from "./migrate/fragments.ts";
+import { assertIndexType, type NormalizedModel as SnapshotModel } from "./migrate/snapshot.ts";
 import { inBlock } from "./migrate/sql/oracle.ts";
+import { incrementType, pgType } from "./migrate/sql/postgres.ts";
 
 const loadCore = () => import("@dbml/core");
 type Core = Awaited<ReturnType<typeof loadCore>>;
 // @dbml/core는 이름을 이스케이프하지 않고 따옴표로 감싸기만 한다. 이 문자가 이름에 있으면 이름이 끊겨 나머지가 SQL이 된다
 const CLOSES_NAME: Record<SqlDialect, string> = { postgres: '"', mysql: "`", mssql: "]", oracle: '"' };
 
-/** 내보내면 뜻이 바뀌는 이름·인덱스 종류·예시 데이터(records)를 막는다. 백틱으로 적은 식과 타입은 사용자가 쓴 SQL이라 그대로 둔다 */
-function assertExportable(m: NormalizedModel, dialect: SqlDialect, { isNumericType, isBinaryType }: Core) {
+/** 내보내면 뜻이 바뀌거나 다른 문이 섞이는 이름·타입·식·인덱스 종류·예시 데이터(records)를 막는다 */
+function assertExportable(m: NormalizedModel, dialect: SqlDialect, { isNumericType, isBinaryType, isEndpointManySide }: Core) {
   const check = (name: string | null | undefined, char: string) => {
     if (name?.includes(char)) throw new Error(`이름 ${JSON.stringify(name)}에 ${char} 문자가 있어 이 방언으로 내보낼 수 없습니다`);
   };
@@ -28,10 +30,20 @@ function assertExportable(m: NormalizedModel, dialect: SqlDialect, { isNumericTy
     }
   }
   for (const i of Object.values(m.indexes)) assertIndexType(i.type);
+  assertFragments(m as unknown as SnapshotModel, dialect);
+  // 다대다의 연결 표에는 키의 타입이 그대로 들어간다. enum을 타입으로 만드는 방언은 PostgreSQL뿐이다
+  if (dialect !== "postgres") {
+    for (const r of Object.values(m.refs)) {
+      const ends: SnapshotModel["endpoints"][number][] = r.endpointIds.map((id: number) => m.endpoints[id]);
+      const key = ends.flatMap((e) => e.fieldIds).find((id) => m.fields[id].enumId);
+      if (key && ends.every((e) => isEndpointManySide(e.relation as never))) throw new Error(`${m.fields[key].name} 컬럼이 enum이라 다대다 관계의 연결 표를 이 방언으로 만들 수 없습니다`);
+    }
+  }
   // @dbml/core는 숫자·이진 컬럼의 값을 따옴표 없이 쓴다
   for (const r of Object.values(m.records)) {
     if (r.example) continue; // 내보내지 않는다
     for (const { value, type } of r.values.flat()) {
+      if (type === "expression") assertFragment(`${r.tableName}의 예시 데이터`, String(value), dialect, "type");
       if (value === null || type === "expression") continue;
       const ok = isNumericType(type)
         ? /^(true|false)$/i.test(String(value)) || (String(value).trim() !== "" && Number.isFinite(Number(value)))
@@ -41,15 +53,24 @@ function assertExportable(m: NormalizedModel, dialect: SqlDialect, { isNumericTy
   }
 }
 
-/** @dbml/core는 PostgreSQL 컬럼 타입 자리의 enum 이름을 공백·대문자가 있을 때만 따옴표로 감싼다. "user-status" 같은 이름도 감싸게 한다 */
-function quoteEnumTypes(m: NormalizedModel) {
-  const plain = (name: string) => /^[\p{L}_][\p{L}\p{N}_$]*$/u.test(name);
-  for (const { enumId, type } of Object.values(m.fields)) {
-    if (!enumId) continue;
-    if (type.schemaName && type.schemaName !== "public") {
-      if (!plain(type.schemaName) || !plain(type.type_name)) type.originalTypeName = type.type_name; // 있으면 스키마와 이름을 모두 감싼다
-    } else if (!plain(type.type_name) && !/[\sA-Z]/.test(type.type_name)) type.type_name = `"${type.type_name}"`;
+/** @dbml/core는 타입을 길이까지 한 이름으로 감싼다("VARCHAR(255)"). 타입 자리에 표시를 넣어 내보낸 뒤 마이그레이션과 같은 표기(pgType)로 바꾼다 */
+function postgresSql(m: NormalizedModel, { ModelExporter, isNumericType, isStringType, isDateTimeType, isBinaryType, isBooleanType }: Core): string {
+  let mark = "\uFDD0"; // 유니코드 비문자. 문서에 있으면 더 길게 만들어 겹치지 않게 한다
+  for (const text = JSON.stringify(m); text.includes(mark); ) mark += "\uFDD0";
+  const types: string[] = [];
+  const marked = (type: string) => `${mark}${types.push(type) - 1}${mark}`;
+  const casts = (type: string) => ![isNumericType, isStringType, isDateTimeType, isBinaryType, isBooleanType].some((is) => is(type)) && type !== "expression";
+  const typeOf = new Map<string, string>(); // 표 번호와 컬럼 이름 → 타입
+  for (const f of Object.values(m.fields)) {
+    const { type_name, schemaName } = f.type;
+    const type = pgType(type_name, schemaName, Boolean(f.enumId));
+    typeOf.set(`${f.tableId}.${f.name}`, type);
+    f.type = { schemaName: null, type_name: f.increment ? incrementType(type_name) : marked(type) }; // 자동 증가는 타입 이름을 보고 IDENTITY·SERIAL을 고른다
   }
+  for (const r of Object.values(m.records)) {
+    for (const row of r.values as { type: string }[][]) row.forEach((v, i) => casts(v.type) && (v.type = marked(typeOf.get(`${r.tableId}.${r.columns[i]}`)!)));
+  }
+  return ModelExporter.export(m, "postgres").replace(new RegExp(`${mark}(\\d+)${mark}`, "g"), (_, i) => types[Number(i)]);
 }
 
 /**
@@ -71,7 +92,7 @@ export async function dbmlToSql(dbml: string, dialect: SqlDialect): Promise<stri
   try {
     const model = new core.Parser().parse(dbml, "dbmlv2").normalize();
     assertExportable(model, dialect, core);
-    if (dialect === "postgres") quoteEnumTypes(model);
+    if (dialect === "postgres") return postgresSql(model, core);
     return dialect === "oracle" ? oracleSql(model, core) : core.ModelExporter.export(model, dialect);
   } catch (e) {
     throw new Error(describeError(e));

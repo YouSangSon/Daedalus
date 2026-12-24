@@ -3,13 +3,20 @@ import type { Change } from "../diff.ts";
 import type { ColumnSnap, EnumSnap, ForeignKeySnap, IndexSnap, TableId, TableSnap } from "../snapshot.ts";
 import { changedParts, columnText, defaultSql, narrows, quoteString, riskTypeKey, showsSchema, type Ctx, type Dialect, type Rendered, type Stmt } from "./dialect.ts";
 
-// PostgresExporter가 따옴표 없이 쓰는 타입 이름
+// 대소문자를 가리지 않는 타입 이름. PostgresExporter가 따옴표 없이 쓰는 이름에 별칭과 흔한 확장의 타입을 더했다
 const KNOWN_TYPES = new Set(
-  "SMALLINT.INTEGER.INT.BIGINT.DECIMAL.NUMERIC.REAL.DOUBLE PRECISION.SMALLSERIAL.SERIAL.BIGSERIAL.FLOAT.MONEY.CHARACTER.CHAR.CHARACTER VARYING.VARCHAR.TEXT.NAME.BPCHAR.BYTEA.TIMESTAMP.TIMESTAMP WITH TIME ZONE.TIMESTAMP WITHOUT TIME ZONE.DATE.TIME.TIME WITH TIME ZONE.TIME WITHOUT TIME ZONE.INTERVAL.BOOLEAN.BOOL.POINT.LINE.LSEG.BOX.PATH.POLYGON.CIRCLE.CIDR.INET.MACADDR.MACADDR8.BIT.BIT VARYING.VARBIT.UUID.XML.JSON.JSONB.INT4RANGE.INT8RANGE.NUMRANGE.TSRANGE.TSTZRANGE.DATERANGE.OID.REGCLASS.REGCOLLATION.REGCONFIG.REGDICTIONARY.REGNAMESPACE.REGOPER.REGOPERATOR.REGPROC.REGPROCEDURE.REGROLE.REGTYPE.PG_LSN.VOID.RECORD.TRIGGER.EVENT_TRIGGER.PG_DDL_COMMAND.UNKNOWN.ANYELEMENT.ANYARRAY.ANYNONARRAY.ANYENUM.ANYRANGE.ANY.CSTRING.INTERNAL.LANGUAGE_HANDLER.FDW_HANDLER.INDEX_AM_HANDLER.TSM_HANDLER.OPAQUE".split("."),
+  (
+    "SMALLINT.INTEGER.INT.BIGINT.DECIMAL.NUMERIC.REAL.DOUBLE PRECISION.SMALLSERIAL.SERIAL.BIGSERIAL.FLOAT.MONEY.CHARACTER.CHAR.CHARACTER VARYING.VARCHAR.TEXT.NAME.BPCHAR.BYTEA.TIMESTAMP.TIMESTAMP WITH TIME ZONE.TIMESTAMP WITHOUT TIME ZONE.DATE.TIME.TIME WITH TIME ZONE.TIME WITHOUT TIME ZONE.INTERVAL.BOOLEAN.BOOL.POINT.LINE.LSEG.BOX.PATH.POLYGON.CIRCLE.CIDR.INET.MACADDR.MACADDR8.BIT.BIT VARYING.VARBIT.UUID.XML.JSON.JSONB.INT4RANGE.INT8RANGE.NUMRANGE.TSRANGE.TSTZRANGE.DATERANGE.OID.REGCLASS.REGCOLLATION.REGCONFIG.REGDICTIONARY.REGNAMESPACE.REGOPER.REGOPERATOR.REGPROC.REGPROCEDURE.REGROLE.REGTYPE.PG_LSN.VOID.RECORD.TRIGGER.EVENT_TRIGGER.PG_DDL_COMMAND.UNKNOWN.ANYELEMENT.ANYARRAY.ANYNONARRAY.ANYENUM.ANYRANGE.ANY.CSTRING.INTERNAL.LANGUAGE_HANDLER.FDW_HANDLER.INDEX_AM_HANDLER.TSM_HANDLER.OPAQUE." +
+    "INT2.INT4.INT8.FLOAT4.FLOAT8.DEC.SERIAL2.SERIAL4.SERIAL8.TIMESTAMPTZ.TIMETZ.CHAR VARYING.NCHAR.NCHAR VARYING.NATIONAL CHAR.NATIONAL CHAR VARYING.NATIONAL CHARACTER.NATIONAL CHARACTER VARYING.JSONPATH.TSVECTOR.TSQUERY.REFCURSOR.XID.XID8.CID.TID.PG_SNAPSHOT.TXID_SNAPSHOT.INT4MULTIRANGE.INT8MULTIRANGE.NUMMULTIRANGE.TSMULTIRANGE.TSTZMULTIRANGE.DATEMULTIRANGE." +
+    "CITEXT.HSTORE.LTREE.CUBE.VECTOR.HALFVEC.SPARSEVEC.GEOMETRY.GEOGRAPHY.RASTER"
+  ).split("."),
 );
+const INTERVAL_FIELDS = /^INTERVAL (YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)( TO (MONTH|HOUR|MINUTE|SECOND))?$/;
 const IDENTITY_TYPES = new Set(["BIGINT", "INT", "INTEGER", "SMALLINT"]);
 const SERIAL_TYPES = new Set(["SMALLSERIAL", "SERIAL", "BIGSERIAL"]);
-const upperOrSpace = (s: string) => /[\sA-Z]/.test(s);
+// PostgresExporter는 이 이름만 알아보고, 별칭에는 4바이트 SERIAL을 쓴다. int8은 8바이트여야 한다
+const INCREMENT_ALIASES: Record<string, string> = { INT2: "SMALLINT", INT4: "INTEGER", INT8: "BIGINT", SERIAL2: "SMALLSERIAL", SERIAL4: "SERIAL", SERIAL8: "BIGSERIAL" };
+export const incrementType = (type: string) => INCREMENT_ALIASES[type.toUpperCase()] ?? type.toUpperCase();
 
 const q = (name: string) => `"${name.replace(/"/g, '""')}"`;
 const table = (t: TableId, ctx: Ctx) => (showsSchema(t, ctx) ? `${q(t.schema)}.${q(t.name)}` : q(t.name));
@@ -27,23 +34,33 @@ const raise = (message: string) => `RAISE EXCEPTION ${quoteString(`Daedalus: ${m
 /** 길이·정밀도를 뺀 타입. 따옴표로 감싼 이름 안의 괄호는 그대로 둔다 */
 const withoutSize = (type: string) => type.replace(/("(?:[^"]|"")*")|\s*\([^()]*\)/g, (_, quoted?: string) => quoted ?? "");
 
-function baseType(c: ColumnSnap, ctx: Ctx) {
-  if (!c.typeSchema || c.typeSchema === "public") {
-    const upper = c.type.toUpperCase();
-    return !KNOWN_TYPES.has(upper) && (upperOrSpace(c.type) || upper === "USER") ? q(c.type) : c.type;
-  }
-  const typed = `${upperOrSpace(c.typeSchema) ? q(c.typeSchema) : c.typeSchema}.${upperOrSpace(c.type) ? q(c.type) : c.type}`;
-  const isEnum = ctx.after.enums.some((e) => e.schema === c.typeSchema && e.name === c.type);
-  return !isEnum && !/\s/.test(`"${c.typeSchema}"."${c.type}"`) ? typed.replace(/"/g, "") : typed;
-}
-
 const splitArray = (type: string) => {
   const [, head, array] = /^(.*?)((?:\[\d*\])*)$/s.exec(type)!;
   return [head.toLowerCase(), array];
 };
+/** 이름을 점으로 잇는다. PostgreSQL은 따옴표가 없으면 소문자로 바꿔 읽으므로, 하나라도 그렇지 않은 이름이 있으면 모두 감싼다 */
+const typeName = (...names: string[]) =>
+  names.every((n) => /^[\p{Ll}\p{Lo}_][\p{Ll}\p{Lo}\p{N}_$]*$/u.test(n)) ? names.join(".") : names.map(q).join(".");
+
+/**
+ * 타입 자리에 쓸 글. 내보내기와 마이그레이션이 함께 쓴다. 아는 타입은 길이나 배열이 붙어도 적은 그대로 쓰고,
+ * 모르는 이름은 만든 타입으로 보아 필요하면 따옴표로 감싼다. 이때 길이와 배열 표시는 따옴표 밖에 둔다.
+ * @dbml/core는 "VARCHAR(255)"처럼 통째로 감싸 PostgreSQL이 그런 타입이 없다며 멈춘다.
+ */
+export function pgType(type: string, schema: string | null | undefined, isEnum: boolean) {
+  if (isEnum) return schema && schema !== "public" ? typeName(schema, type) : typeName(type);
+  const text = schema && type.startsWith(`${schema}.`) ? type.slice(schema.length + 1) : type; // @dbml/core가 스키마를 이미 붙여 준다
+  const known = splitArray(withoutSize(text))[0].trim().replace(/\s+/g, " ").toUpperCase();
+  if (KNOWN_TYPES.has(known) || INTERVAL_FIELDS.test(known)) return schema ? `${typeName(schema)}.${text}` : text;
+  const [, name, rest] = /^(.*?)((?:\([^()]*\))?\s*(?:\[\d*\])*)$/s.exec(text)!;
+  if (!schema && name === "user") return q(name) + rest; // 따옴표가 없으면 지금 사용자를 뜻하는 예약어다
+  return typeName(...(schema ? [schema] : []), name) + rest;
+}
+const baseType = (c: ColumnSnap) => pgType(c.type, c.typeSchema, c.enum !== undefined);
+
 /** PostgreSQL이 bit로 캐스트해 주는 정수(int4·int8)에서 bit로 바꾸는지. smallint는 캐스트가 없어 오류로 멈춘다 */
-const cutsBits = (from: ColumnSnap, to: ColumnSnap, ctx: Ctx) =>
-  splitArray(withoutSize(baseType(to, ctx)))[0] === "bit" && ["int", "integer", "int4", "bigint", "int8", "serial", "serial4", "bigserial", "serial8"].includes(splitArray(baseType(from, ctx))[0]);
+const cutsBits = (from: ColumnSnap, to: ColumnSnap) =>
+  splitArray(withoutSize(baseType(to)))[0] === "bit" && ["int", "integer", "int4", "bigint", "int8", "serial", "serial4", "bigserial", "serial8"].includes(splitArray(baseType(from))[0]);
 
 /**
  * 타입 바꾸기의 USING. 새 길이로 캐스트하면 PostgreSQL은 긴 값을 오류 없이 자른다('abcdef'::varchar(3)은 'abc').
@@ -53,22 +70,22 @@ const cutsBits = (from: ColumnSnap, to: ColumnSnap, ctx: Ctx) =>
  * - bit는 길이를 빼면 bit(1)이라 varbit으로 캐스트한다. 정수는 varbit으로 캐스트할 수 없어 bit(n)을 그대로 쓰는데,
  *   그러면 넘치는 위쪽 비트가 오류 없이 잘리므로 alterColumn이 그 문을 주석으로 둔다(cutsBits).
  */
-function usingCast(from: ColumnSnap, to: ColumnSnap, ctx: Ctx) {
-  const target = baseType(to, ctx);
+function usingCast(from: ColumnSnap, to: ColumnSnap) {
+  const target = baseType(to);
   const bare = withoutSize(target);
-  if (withoutSize(baseType(from, ctx)).toLowerCase() === bare.toLowerCase()) return "";
+  if (withoutSize(baseType(from)).toLowerCase() === bare.toLowerCase()) return "";
   const [head, array] = splitArray(bare);
-  const cast = ["char", "character", "bpchar", "nchar", "national character"].includes(head) ? "text" : cutsBits(from, to, ctx) ? target : head === "bit" ? `varbit${array}` : bare;
+  const cast = ["char", "character", "bpchar", "nchar", "national character"].includes(head) ? "text" : cutsBits(from, to) ? target : head === "bit" ? `varbit${array}` : bare;
   return ` USING ${q(to.name)}::${cast}`;
 }
 
-function typeSql(c: ColumnSnap, ctx: Ctx) {
-  if (!c.increment) return baseType(c, ctx);
-  const upper = c.type.toUpperCase();
+function typeSql(c: ColumnSnap) {
+  if (!c.increment) return baseType(c);
+  const upper = incrementType(c.type);
   return IDENTITY_TYPES.has(upper) ? `${upper} GENERATED BY DEFAULT AS IDENTITY` : SERIAL_TYPES.has(upper) ? upper : "SERIAL";
 }
 
-const columnSql = (c: ColumnSnap, ctx: Ctx) => `${q(c.name)} ${typeSql(c, ctx)}${c.notNull ? " NOT NULL" : ""}${defaultSql(c)}`;
+const columnSql = (c: ColumnSnap) => `${q(c.name)} ${typeSql(c)}${c.notNull ? " NOT NULL" : ""}${defaultSql(c)}`;
 const columnComment = (t: TableId, c: ColumnSnap, ctx: Ctx): Stmt => ({
   step: 10,
   sql: `COMMENT ON COLUMN ${table(t, ctx)}.${q(c.name)} IS ${c.note ? quoteString(c.note) : "NULL"};`,
@@ -135,7 +152,7 @@ function dropForeignKey(f: ForeignKeySnap, ctx: Ctx): Stmt {
 
 function createTable(t: TableSnap, ctx: Ctx): Stmt[] {
   const lines = [
-    ...t.columns.map((c) => columnSql(c, ctx)),
+    ...t.columns.map((c) => columnSql(c)),
     ...t.checks.map((c) => `${c.name ? `CONSTRAINT ${q(c.name)} ` : ""}CHECK (${c.expression})`),
     ...(t.primaryKey ? [`PRIMARY KEY (${t.primaryKey.map(q).join(", ")})`] : []),
   ];
@@ -152,19 +169,19 @@ function alterColumn(t: TableId, from: ColumnSnap, to: ColumnSnap, ctx: Ctx): Re
   const alter = (what: string): Stmt => ({ step: 6, sql: `ALTER TABLE ${table(t, ctx)} ALTER COLUMN ${q(to.name)} ${what};` });
   const stmts: Stmt[] = [];
   if (p.increment && !to.increment) {
-    if (!IDENTITY_TYPES.has(from.type.toUpperCase())) return { stmts: [], unsupported: `${columnText(t, to.name)}의 SERIAL 자동 증가는 떼지 않습니다` };
+    if (!IDENTITY_TYPES.has(incrementType(from.type))) return { stmts: [], unsupported: `${columnText(t, to.name)}의 SERIAL 자동 증가는 떼지 않습니다` };
     stmts.push(alter("DROP IDENTITY"));
   }
   if (p.default && from.default && !to.default) stmts.push(alter("DROP DEFAULT"));
-  if (p.type) stmts.push(alter(`TYPE ${baseType(to, ctx)}${usingCast(from, to, ctx)}`));
+  if (p.type) stmts.push(alter(`TYPE ${baseType(to)}${usingCast(from, to)}`));
   if (p.default && to.default) stmts.push(alter(`SET${defaultSql(to)}`));
   if (p.notNull) stmts.push(alter(to.notNull ? "SET NOT NULL" : "DROP NOT NULL"));
   if (p.increment && to.increment) {
-    if (!IDENTITY_TYPES.has(to.type.toUpperCase())) return { stmts: [], unsupported: `${columnText(t, to.name)}를 SERIAL로 바꾸지 않습니다. int·bigint·smallint만 자동 증가로 바꿉니다` };
+    if (!IDENTITY_TYPES.has(incrementType(to.type))) return { stmts: [], unsupported: `${columnText(t, to.name)}를 SERIAL로 바꾸지 않습니다. int·bigint·smallint만 자동 증가로 바꿉니다` };
     stmts.push(alter("ADD GENERATED BY DEFAULT AS IDENTITY"));
   }
   const comments = p.note ? [columnComment(t, to, ctx)] : [];
-  if (!p.type || !cutsBits(from, to, ctx)) return { stmts: [...stmts, ...comments] };
+  if (!p.type || !cutsBits(from, to)) return { stmts: [...stmts, ...comments] };
   // shortcut: 이 컬럼을 쓰는 CHECK·외래키는 함께 주석으로 묶지 않고 경고로만 알린다. 정수를 bit로 바꾸는 일이 잦아지면 becauseOf처럼 묶는다
   // 기본값·NOT NULL도 새 타입을 전제로 하므로 함께 주석으로 둔다. 공통 타입 경고(넘으면 실패)와 같은 키로 그 경고를 대신한다
   const key = riskTypeKey(t, to.name);
@@ -212,7 +229,7 @@ export const postgres: Dialect = {
       case "addColumn":
         return {
           stmts: [
-            { step: 5, sql: `ALTER TABLE ${table(c.table, ctx)} ADD COLUMN ${columnSql(c.column, ctx)};` },
+            { step: 5, sql: `ALTER TABLE ${table(c.table, ctx)} ADD COLUMN ${columnSql(c.column)};` },
             ...(c.column.note ? [columnComment(c.table, c.column, ctx)] : []),
           ],
         };
