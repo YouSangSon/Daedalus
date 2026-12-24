@@ -95,6 +95,16 @@ it("이전 버전의 자리가 앱과 같다", () => {
   expect(versionsDir("C:\\app\\history", "\\\\srv-1\\share\\ws", "a.dbml", win32)).toBe("C:\\app\\history\\%5C%5CSRV%2D1%5CSHARE\\ws\\a.dbml");
 });
 
+it("임시 파일은 앱이 치울 수 있는 이름으로 쓰고, 남아 있던 것에 걸리지 않는다", async () => {
+  const tmp = join(root, `.~a.dbml.${process.pid}.tmp`); // 앱은 이 모양의 하루 지난 파일을 지운다
+  writeFileSync(tmp, "같은 pid로 죽은 서버가 남긴 것");
+  const rename = vi.spyOn(promises, "rename");
+  const saved = await call("save_document", { path: "a.dbml", text: USERS });
+  const renamed = rename.mock.calls;
+  rename.mockRestore();
+  expect([saved.error, file("a.dbml"), readdirSync(root), renamed]).toEqual([false, USERS, ["a.dbml"], [[tmp, join(root, "a.dbml")]]]);
+});
+
 it("다시 시도하는 사이 바뀌었으면 덮지 않는다", async () => {
   writeFileSync(join(root, "tmp"), "mine");
   let checks = 0;
@@ -186,6 +196,10 @@ it.skipIf(process.platform === "win32")("링크를 따라가지 않고 파일 �
     writeFileSync(join(root, "p.dbml"), USERS, { mode: 0o600 });
     await call("save_document", { path: "p.dbml", text: "", base_version: versionIn(await call("read_document", { path: "p.dbml" })) });
     expect(statSync(join(root, "p.dbml")).mode & 0o777).toBe(0o600);
+    chmodSync(root, 0o555);
+    const denied = await call("save_document", { path: "new.dbml", text: USERS });
+    chmodSync(root, 0o755);
+    expect([denied.text, readdirSync(root).includes("new.dbml")]).toEqual([expect.stringContaining("바꿀 권한이 없거나"), false]);
   } finally {
     rmSync(outside, { recursive: true, force: true });
   }

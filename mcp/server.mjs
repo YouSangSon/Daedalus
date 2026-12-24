@@ -93,7 +93,8 @@ function decode(bytes, name) {
 /** 임시 파일에 쓴 뒤, 디스크가 기준 버전 그대로일 때만 바꿔 넣는다. 앱에서 고친 내용을 덮지 않는다. */
 async function saveDoc(root, rel, text, baseVersion) {
   const path = await resolveDoc(root, rel);
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.daedalus-mcp-tmp`);
+  // 동기화 프로그램은 이런 이름을 올리지 않는다. 강제 종료로 남으면 앱이 이 모양을 보고 치운다
+  const tmp = join(dirname(path), `.~${basename(path)}.${process.pid}.tmp`);
   const check = async () => {
     const current = await diskVersion(path);
     if (current === baseVersion) return;
@@ -103,6 +104,7 @@ async function saveDoc(root, rel, text, baseVersion) {
   await check();
   const mode = await fs.stat(path).then((s) => s.mode, orMissing);
   try {
+    await fs.rm(tmp, { force: true }); // 같은 pid로 죽은 서버가 남긴 것
     const file = await fs.open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
     try {
       await file.writeFile(text);
@@ -113,11 +115,20 @@ async function saveDoc(root, rel, text, baseVersion) {
     }
     const version = await diskVersion(tmp); // rename은 수정 시각을 바꾸지 않는다
     await replace(tmp, path, check);
+    // 폴더까지 써야 직후에 전원이 꺼져도 바뀐 이름이 남는다. 이미 바꿔 넣었으므로 실패해도 저장은 된 것이다
+    if (!isWindows) await syncDir(dirname(path)).catch((e) => console.error(`폴더 fsync 실패(저장은 완료): ${e.message}`));
     return version;
   } catch (e) {
     await fs.rm(tmp, { force: true });
-    throw e.code === "ENOENT" ? new Error(`${dirname(rel)} 폴더가 없습니다`) : e;
+    if (e.code === "ENOENT") throw new Error(`${dirname(rel)} 폴더가 없습니다`);
+    if (["EACCES", "EPERM", "EROFS", "EBUSY"].includes(e.code)) throw new Error(`저장하지 못했습니다. ${rel}을(를) 바꿀 권한이 없거나 다른 프로그램이 쓰고 있습니다 (${e.code})`);
+    throw e;
   }
+}
+
+async function syncDir(dir) {
+  const handle = await fs.open(dir);
+  await handle.sync().finally(() => handle.close());
 }
 
 /** Windows에서는 백신 등이 파일을 잠깐 열고 있으면 rename이 거절된다. 짧게 다시 해 보고, 그 사이 바뀌었을 수 있어 매번 먼저 확인한다. */
