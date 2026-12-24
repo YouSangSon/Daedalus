@@ -9,19 +9,29 @@ import { crates, npmPackages } from "./lockfiles.mjs";
 const REPOS = ["jgraph/drawio", "tauri-apps/tauri", "tauri-apps/plugins-workspace", "excalidraw/excalidraw"];
 
 const compare = (a, b) => {
-  const [x, y] = [a, b].map((v) => v.replace(/-.*/, "").split(".").map(Number));
+  const [x, y] = [a, b].map((v) => v.replace(/[-+].*/, "").split(".").map(Number));
   const i = [0, 1, 2].find((n) => (x[n] ?? 0) !== (y[n] ?? 0));
   return i === undefined ? 0 : (x[i] ?? 0) - (y[i] ?? 0);
 };
 
-/** 사람이 손으로 적은 범위라 모양이 제각각이다(`<= v30.2.6`, `>=0.16.0 <0.17.6`, `30.2.4`). 읽지 못하면 걸린 것으로 본다. */
+/**
+ * 사람이 손으로 적은 범위라 모양이 제각각이다(`<= v30.2.6`, `>=0.16.0 <0.17.6`, `30.2.4`). 읽지 못하면 걸린 것으로 본다.
+ * 떨어진 구간이 이어지면(`>= 1.0, < 1.2, >= 2.0, < 2.3`) 하나라도 맞을 때 걸린 것이다.
+ */
 export function covers(range, version) {
-  const bound = /(<=|>=|<|>|=)?\s*v?(\d+(?:\.\d+)*)(?:-[\w.]+)?/g;
+  const bound = /(<=|>=|<|>|=)?\s*v?(\d+(?:\.\d+)*)(-(?!\d+\.\d)[\w.]+)?/g;
   if (!range || range.replace(bound, "").replace(/[\s,]/g, "")) return true;
-  return [...range.matchAll(bound)].every(([, op = "<=", limit]) => {
+  const sections = [];
+  let open = false;
+  for (const [, op, limit, prerelease] of range.matchAll(bound)) {
     const d = compare(version, limit);
-    return (op.includes("=") && d === 0) || (op.includes("<") && d < 0) || (op.includes(">") && d > 0);
-  });
+    const unordered = d === 0 && prerelease && version.includes("-"); // 시험판끼리는 앞뒤를 알 수 없다
+    const inside = unordered || { "<": d < 0, "<=": d <= 0, "=": d === 0, ">": d > 0, ">=": d >= 0 }[op ?? "<="];
+    // 아래쪽 끝(`>`) 바로 뒤의 위쪽 끝(`<`)만 같은 구간이다
+    sections.push(open && op?.startsWith("<") ? sections.pop() && inside : inside);
+    open = op?.startsWith(">");
+  }
+  return sections.some(Boolean);
 }
 
 /** 걸린 권고. `ids`에는 같은 문제의 다른 이름도 있다 */
@@ -54,8 +64,9 @@ export async function find(packages, drawio, get) {
         if (!ranges.length || ranges.some((v) => covers(v.vulnerable_version_range, drawio))) add(`draw.io ${drawio}`);
         continue;
       }
+      if (!ranges.length || ranges.some((v) => !v.package?.name)) add(`${repo}(패키지 이름이 없는 권고)`);
       for (const p of packages) {
-        if (ranges.some((v) => v.package.name.toLowerCase() === p.name && covers(v.vulnerable_version_range, p.version))) add(`${p.name} ${p.version}`);
+        if (ranges.some((v) => v.package?.name?.toLowerCase() === p.name && covers(v.vulnerable_version_range, p.version))) add(`${p.name} ${p.version}`);
       }
     }
   }

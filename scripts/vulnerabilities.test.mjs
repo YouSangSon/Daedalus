@@ -27,8 +27,22 @@ it.each([
   ["", "32.8.3", true], // 읽지 못하면 걸린 것으로 본다
   [null, "32.8.3", true],
   ["all versions before 33", "32.8.3", true],
+  ["30.0.0-33.0.0", "32.8.3", true], // 시험판 이름이 아니라 "부터 까지"다
+  ["< 0.18.0-5e5d3a2", "0.18.0-0d9da45", true], // 시험판끼리는 앞뒤를 알 수 없다
+  ["< 2.0.0-beta.20", "2.0.0", false],
+  ["<= 1.2.3", "1.2.3+build.5", true],
 ])("권고의 범위 %j에 %s가 드는지: %s", (range, version, expected) => {
   expect(covers(range, version)).toBe(expected);
+});
+
+it.each([
+  [">= 1.0.0, < 1.2.0, >= 2.0.0, <= 2.3.0", ["1.0.0", "1.1.9", "2.0.0", "2.1.0", "2.3.0"]],
+  ["< 1.2.0, >= 2.1.0", ["0.9.9", "1.0.0", "1.1.9", "2.1.0", "2.3.0", "2.3.1"]],
+  ["= 1.1.9, = 2.1.0", ["1.1.9", "2.1.0"]],
+  ["1.0.0, 2.0.0", ["0.9.9", "1.0.0", "1.1.9", "1.2.0", "1.9.0", "2.0.0"]],
+])("구간이 여럿인 범위 %j에는 하나라도 맞는 버전이 모두 든다", (range, expected) => {
+  const versions = ["0.9.9", "1.0.0", "1.1.9", "1.2.0", "1.9.0", "2.0.0", "2.1.0", "2.3.0", "2.3.1"];
+  expect(versions.filter((v) => covers(range, v))).toEqual(expected);
 });
 
 const TODAY = "2026-12-25";
@@ -61,6 +75,7 @@ it("OSV의 답과 저장소가 낸 권고를 함께 모은다", async () => {
     "/vulns/RUSTSEC-g": { id: "RUSTSEC-g", aliases: ["GHSA-g"], affected: [{ database_specific: { informational: "unsound" } }] },
     "jgraph/drawio/security-advisories": [advisory("GHSA-d", "com.mxgraph:drawio", "<= 32.8.8"), advisory("GHSA-old", "", "<= 31.4.0"), advisory("GHSA-blank", "", "", { vulnerabilities: [] })],
     "tauri-apps/tauri/security-advisories": [advisory("GHSA-t", "Tauri", ">= 2.0.0, <= 2.11.5"), advisory("GHSA-cli", "tauri-cli", "<= 9.0.0"), advisory("GHSA-gone", "tauri", "<= 9.0.0", { withdrawn_at: "2026-01-01" })],
+    "plugins-workspace/security-advisories": [advisory("GHSA-noname", "", "<= 1.0.0")],
   };
   const get = async (url) => answers[Object.keys(answers).find((end) => url.includes(end))] ?? [];
   const found = await find([glib, tauri], "32.8.3", get);
@@ -70,5 +85,6 @@ it("OSV의 답과 저장소가 낸 권고를 함께 모은다", async () => {
     ["GHSA-d", "high", "draw.io 32.8.3"],
     ["GHSA-blank", "high", "draw.io 32.8.3"],
     ["GHSA-t", "high", "tauri 2.11.5"],
+    ["GHSA-noname", "high", "tauri-apps/plugins-workspace(패키지 이름이 없는 권고)"],
   ]);
 });
