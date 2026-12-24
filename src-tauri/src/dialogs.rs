@@ -1,6 +1,6 @@
 //! 대화상자는 Rust가 띄운다. 프런트엔드는 임의의 경로를 작업 폴더로 지정할 수 없다.
 
-use crate::workspace::{explain, open_root, remember_workspace, to_workspace, Workspace, WorkspaceState};
+use crate::workspace::{explain, remember_workspace, set_root, to_workspace, Workspace, WorkspaceState};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use std::io::Read;
@@ -36,7 +36,7 @@ pub async fn pick_workspace(app: AppHandle, state: State<'_, WorkspaceState>) ->
     // 기억에 실패하면 폴더도 바꾸지 않는다. 재시작 후 다른 폴더가 열리는 어긋남을 막는다.
     remember_workspace(&app, &root)?;
     let workspace = to_workspace(&root);
-    *open_root(&state)? = Some(root);
+    set_root(&state, root)?;
     Ok(Some(workspace))
 }
 

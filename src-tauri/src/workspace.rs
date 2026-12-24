@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Manager, State};
 
@@ -46,15 +46,23 @@ pub enum SaveResult {
     Conflict { disk_version: Option<String> },
 }
 
-/// 열린 작업 폴더. 저장하는 동안 잠가서 앱 안의 저장끼리는 "버전 확인 → 쓰기"가 끼어들지 않게 한다.
+/// 열린 작업 폴더. 같은 경로를 두 잠금에 둔다. `set_root`만 고친다.
 #[derive(Default)]
-pub struct WorkspaceState(pub Mutex<Option<PathBuf>>);
+pub struct WorkspaceState {
+    /// 저장하는 동안 쥐어서 앱 안의 저장끼리는 "버전 확인 → 쓰기"가 끼어들지 않게 한다.
+    saving: Mutex<Option<PathBuf>>,
+    /// 경로만 볼 때 쓴다. 응답 없는 네트워크 드라이브에 저장이 붙잡혀도 읽기와 복구본은 기다리지 않는다.
+    root: Mutex<Option<PathBuf>>,
+}
 
 const DOC_EXTENSIONS: [&str; 4] = [".dbml.layout.json", ".dbml", ".excalidraw", ".drawio"];
 /// ERD의 위치 파일은 `<이름>.dbml.layout.json`이다.
 pub(crate) const LAYOUT: &str = ".layout.json";
 const SKIP_DIRS: [&str; 1] = ["node_modules"];
 const MAX_DEPTH: usize = 8;
+const MB: u64 = 1024 * 1024;
+/// 문서 하나의 상한. 실수로 이름이 같은 큰 파일을 열어 메모리를 다 쓰거나 화면이 멈추지 않게 한다.
+const MAX_DOC_BYTES: u64 = 50 * MB;
 
 /// 화면과 주고받는 경로는 어느 운영체제에서나 `/`로 나눈다.
 pub(crate) fn rel_text(rel: &Path) -> String {
@@ -138,23 +146,45 @@ fn disk_version(path: &Path) -> io::Result<Option<String>> {
 pub(crate) fn read_bytes_at(root: &Path, rel: &str) -> Result<Option<(Vec<u8>, String)>, String> {
     let path = resolve(root, rel)?;
     reject_symlink_components(root, rel)?;
-    let mut file = match fs::File::open(&path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(explain(e)),
-    };
+    match fs::File::open(&path) {
+        Ok(file) => read_stable(file, rel, MAX_DOC_BYTES).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(explain(e)),
+    }
+}
+
+fn check_size(bytes: u64, max: u64) -> Result<(), String> {
+    if bytes <= max {
+        return Ok(());
+    }
+    Err(format!("문서가 너무 큽니다({}MB). {}MB까지 다룰 수 있으니 그림을 빼거나 문서를 나눠 주세요", bytes.div_ceil(MB), max / MB))
+}
+
+fn read_stable(mut file: fs::File, rel: &str, max: u64) -> Result<(Vec<u8>, String), String> {
     // 읽는 도중 파일이 바뀌면 "새 버전 + 옛 내용"이 되어 다음 저장이 그 수정을 덮는다. 앞뒤 버전이 같을 때만 믿는다.
     for _ in 0..3 {
-        let before = version_of(&file.metadata().map_err(explain)?).map_err(explain)?;
+        let meta = file.metadata().map_err(explain)?;
+        check_size(meta.len(), max)?;
+        let before = version_of(&meta).map_err(explain)?;
         let mut bytes = Vec::new();
         io::Seek::rewind(&mut file).map_err(explain)?;
-        file.read_to_end(&mut bytes).map_err(explain)?;
+        (&file).take(max + 1).read_to_end(&mut bytes).map_err(explain)?;
+        check_size(bytes.len() as u64, max)?; // 읽는 동안 커졌다
         let after = version_of(&file.metadata().map_err(explain)?).map_err(explain)?;
         if before == after {
-            return Ok(Some((bytes, after)));
+            return Ok((bytes, after));
         }
     }
     Err(format!("파일이 계속 바뀌고 있어 읽지 못했습니다: {rel}"))
+}
+
+/// 파일이 없을 때, 문서만 지워진 것인지 작업 폴더째 사라진 것인지 가린다. 빠진 디스크를 "지워졌다"로 답하면
+/// 화면이 열린 문서를 모두 비우고, 거기에 다시 쓴 글이 디스크가 돌아온 뒤 원본을 덮을 수 있다.
+fn ensure_root(root: &Path) -> Result<(), String> {
+    if root.is_dir() {
+        return Ok(());
+    }
+    Err(format!("작업 폴더를 찾지 못했습니다. 외장 디스크나 네트워크 드라이브가 연결돼 있는지 확인해 주세요: {}", root.display()))
 }
 
 pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String> {
@@ -167,10 +197,23 @@ pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String
     Ok(Some(DocSnapshot { text, version, read_only: is_read_only(&resolve(root, rel)?) }))
 }
 
+/// 열어 둔 작업 폴더의 문서. None은 문서만 지워졌을 때다.
+fn read_open_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String> {
+    let doc = read_doc_at(root, rel)?;
+    if doc.is_none() {
+        ensure_root(root)?;
+    }
+    Ok(doc)
+}
+
 pub fn save_doc_at(root: &Path, rel: &str, content: impl AsRef<[u8]>, base_version: Option<&str>) -> Result<SaveResult, String> {
     let path = resolve(root, rel)?;
+    check_size(content.as_ref().len() as u64, MAX_DOC_BYTES)?; // 저장하면 다시 열 수 없다
     reject_symlink_components(root, rel)?;
     let current = disk_version(&path).map_err(explain)?;
+    if current.is_none() {
+        ensure_root(root)?;
+    }
     // 기준 버전과 디스크가 같을 때만 쓴다. 둘 다 None이면 새 파일을 만든다.
     if current.as_deref() != base_version {
         return Ok(SaveResult::Conflict { disk_version: current });
@@ -636,39 +679,57 @@ pub fn remember_workspace(app: &AppHandle, root: &Path) -> Result<(), String> {
 fn remembered_workspace(app: &AppHandle) -> Option<PathBuf> {
     let text = fs::read_to_string(settings_path(app).ok()?).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let root = PathBuf::from(value.get("lastWorkspace")?.as_str()?);
-    root.is_dir().then_some(root)
+    Some(PathBuf::from(value.get("lastWorkspace")?.as_str()?))
 }
 
-pub(crate) fn open_root(state: &WorkspaceState) -> Result<std::sync::MutexGuard<'_, Option<PathBuf>>, String> {
-    state.0.lock().map_err(|_| "작업 폴더 상태가 손상되었습니다".to_string())
+fn lock(root: &Mutex<Option<PathBuf>>) -> Result<MutexGuard<'_, Option<PathBuf>>, String> {
+    root.lock().map_err(|_| "작업 폴더 상태가 손상되었습니다".to_string())
 }
 
-/// 읽기와 목록은 잠금을 쥐지 않는다. 큰 폴더를 훑는 동안 저장이 밀리지 않게 하기 위해서다.
+/// 돌려받은 것을 쥐고 있는 동안 다른 저장·옮기기·휴지통이 기다린다.
+pub(crate) fn open_root(state: &WorkspaceState) -> Result<MutexGuard<'_, Option<PathBuf>>, String> {
+    lock(&state.saving)
+}
+
+/// 읽기와 목록은 저장의 잠금을 쥐지 않는다. 큰 폴더를 훑는 동안 저장이 밀리지 않게 하기 위해서다.
 /// 저장이 rename으로 끝나므로 잠금 없이 읽어도 반쯤 쓴 파일을 보지 않는다.
 pub(crate) fn current_root(state: &WorkspaceState) -> Result<PathBuf, String> {
-    open_root(state)?.clone().ok_or_else(|| "작업 폴더가 열려 있지 않습니다".to_string())
+    lock(&state.root)?.clone().ok_or_else(|| "작업 폴더가 열려 있지 않습니다".to_string())
+}
+
+/// 옛 폴더에 하던 저장이 끝난 뒤에 바꾼다.
+pub(crate) fn set_root(state: &WorkspaceState, root: PathBuf) -> Result<(), String> {
+    *lock(&state.saving)? = Some(root.clone());
+    *lock(&state.root)? = Some(root);
+    Ok(())
 }
 
 // ---- 명령 ----
 // 파일 입출력이 메인 스레드를 막지 않도록 async 명령으로 둔다.
 
+/// 오래 기다릴 수 있는 디스크 일은 따로 둔 스레드에서 한다 (DESIGN 31.1). 명령을 처리하는 스레드는 CPU 수만큼이라,
+/// 끊긴 네트워크 드라이브의 문서를 몇 개만 다시 읽어도 모두 붙잡혀 로컬 디스크에 복구본을 쓰는 일까지 멈춘다.
+async fn on_disk<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn restore_workspace(app: AppHandle, state: State<'_, WorkspaceState>) -> Result<Option<Workspace>, String> {
     let Some(root) = remembered_workspace(&app) else { return Ok(None) };
+    ensure_root(&root)?;
     let workspace = to_workspace(&root);
-    *open_root(&state)? = Some(root);
+    set_root(&state, root)?;
     Ok(Some(workspace))
 }
 
 #[tauri::command]
 pub async fn list_docs(state: State<'_, WorkspaceState>, max_depth: usize) -> Result<Listing, String> {
     let root = current_root(&state)?;
-    // 큰 폴더는 1분이 넘게 걸릴 수 있다. 저장·읽기 명령이 쓰는 실행 스레드를 붙잡지 않는다 (DESIGN 31.1)
-    tauri::async_runtime::spawn_blocking(move || list_docs_at(&root, max_depth.min(MAX_DEPTH)))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(explain)
+    on_disk(move || {
+        ensure_root(&root)?;
+        list_docs_at(&root, max_depth.min(MAX_DEPTH)).map_err(explain)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -699,26 +760,30 @@ pub async fn trash(state: State<'_, WorkspaceState>, path: String) -> Result<(),
 
 #[tauri::command]
 pub async fn read_doc(state: State<'_, WorkspaceState>, path: String) -> Result<Option<DocSnapshot>, String> {
-    read_doc_at(&current_root(&state)?, &path)
+    let root = current_root(&state)?;
+    on_disk(move || read_open_doc_at(&root, &path)).await
 }
 
 #[tauri::command]
 pub async fn save_doc(
     app: AppHandle,
-    state: State<'_, WorkspaceState>,
     path: String,
     text: String,
     base_version: Option<String>,
     root: Option<String>, // 이 작업 폴더일 때만 저장한다. 오래 걸린 일이 그 사이 연 다른 폴더를 고치지 않게
     replacing: Option<bool>, // 충돌에서 내 내용으로 덮는다
 ) -> Result<SaveResult, String> {
-    let guard = open_root(&state)?;
-    let current = guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?;
-    if root.is_some_and(|root| root != current.to_string_lossy()) {
-        return Err("작업 폴더가 바뀌어 저장하지 않았습니다".into());
-    }
-    crate::history::before_save(&app, current, &path, replacing == Some(true))?;
-    save_doc_at(current, &path, &text, base_version.as_deref())
+    on_disk(move || {
+        let state = app.state::<WorkspaceState>();
+        let guard = open_root(&state)?;
+        let current = guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?;
+        if root.is_some_and(|root| root != current.to_string_lossy()) {
+            return Err("작업 폴더가 바뀌어 저장하지 않았습니다".into());
+        }
+        crate::history::before_save(&app, current, &path, replacing == Some(true))?;
+        save_doc_at(current, &path, &text, base_version.as_deref())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -1036,6 +1101,57 @@ pub(crate) mod tests {
         });
         assert!(hdiutil(&["detach", "-quiet", "-force"], &disk));
         result.unwrap();
+    }
+
+    /// 외장 디스크가 빠지거나 네트워크 드라이브가 끊겼을 때다.
+    #[test]
+    fn a_vanished_workspace_is_not_a_deleted_document() {
+        let tmp = temp_root();
+        let root = tmp.join("drive");
+        write(&root, "a.dbml", "Table a {}");
+        let version = read_open_doc_at(&root, "a.dbml").unwrap().unwrap().version;
+        fs::remove_dir_all(&root).unwrap();
+        for error in [
+            read_open_doc_at(&root, "a.dbml").unwrap_err(),
+            save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap_err(),
+            save_doc_at(&root, "b.dbml", "new", None).unwrap_err(),
+        ] {
+            assert!(error.starts_with("작업 폴더를 찾지 못했습니다"), "{error}");
+        }
+        fs::create_dir(&root).unwrap();
+        assert_eq!(read_open_doc_at(&root, "a.dbml").unwrap(), None);
+        assert_eq!(save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap(), SaveResult::Conflict { disk_version: None });
+    }
+
+    #[test]
+    fn a_hung_save_does_not_hold_up_reads_and_drafts() {
+        let state: &'static WorkspaceState = Box::leak(Box::default());
+        set_root(state, "/ws".into()).unwrap();
+        let _saving = open_root(state).unwrap(); // 저장이 끝나지 않는다
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(current_root(state)));
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)).expect("저장을 기다린다").unwrap(), Path::new("/ws"));
+    }
+
+    #[test]
+    fn documents_over_the_limit_are_refused_and_never_written() {
+        let root = temp_root();
+        let file = fs::File::create(root.join("big.excalidraw")).unwrap();
+        file.set_len(MAX_DOC_BYTES + 1).unwrap();
+        let error = read_doc_at(&root, "big.excalidraw").unwrap_err();
+        assert!(error.contains("(51MB)") && error.contains("50MB"), "{error}");
+        file.set_len(MAX_DOC_BYTES).unwrap();
+        assert_eq!(read_doc_at(&root, "big.excalidraw").unwrap().unwrap().text.len() as u64, MAX_DOC_BYTES);
+        assert!(save_doc_at(&root, "new.excalidraw", vec![b' '; MAX_DOC_BYTES as usize + 1], None).unwrap_err().contains("너무 큽니다"));
+        assert_eq!(names(&root), vec!["big.excalidraw"]);
+    }
+
+    /// 크기를 확인한 뒤에 커지는 파일이다. /dev/zero는 크기가 0인데 끝이 없다.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_grows_while_reading_stops_at_the_limit() {
+        let endless = fs::File::open("/dev/zero").unwrap();
+        assert!(read_stable(endless, "a.dbml", 1000).unwrap_err().contains("너무 큽니다"));
     }
 
     #[test]
