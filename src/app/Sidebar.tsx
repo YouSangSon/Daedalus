@@ -14,6 +14,7 @@ import { isTrashKey, KEYS, onCommand } from "./shortcuts";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { savedTheme, setTheme, THEMES, type Theme } from "./theme";
 import { KIND_LABEL, KINDS, NewItemForm, isTyping, type NewItem } from "./NewItemForm";
+import { VersionsDialog } from "./VersionsDialog";
 
 const INDENT = 14;
 
@@ -41,6 +42,8 @@ interface Props {
   onCreateFolder(path: string): Promise<boolean>;
   onMove(from: string, to: string): Promise<boolean>;
   onTrash(path: string, isFolder: boolean): Promise<boolean>;
+  onCopyVersion(path: string, at: number): void;
+  onRestoreVersion(path: string, at: number): void;
   onFolderContents(path: string): Promise<FolderContents | null>;
 }
 
@@ -68,6 +71,7 @@ export function Sidebar(props: Props) {
   const workspaceButton = useRef<HTMLButtonElement>(null);
   const [showKeys, setShowKeys] = useState(false);
   const [showMcp, setShowMcp] = useState(false);
+  const [versionsOf, setVersionsOf] = useState<string | null>(null); // 이전 버전을 고르는 중인 문서
   const focusNext = useRef<string | null>(null); // 다시 그린 뒤 초점을 줄 줄
 
   const tree = useMemo(() => buildTree(listing), [listing]);
@@ -184,6 +188,11 @@ export function Sidebar(props: Props) {
   function cancelTrash() {
     focusNext.current = confirm?.path ?? null; // 방향키로 보던 줄로 돌아간다
     setConfirm(null);
+  }
+
+  function closeVersions() {
+    focusNext.current = versionsOf; // 방향키로 보던 줄로 돌아간다
+    setVersionsOf(null);
   }
 
   function startRename(path: string) {
@@ -521,6 +530,9 @@ export function Sidebar(props: Props) {
                       다른 폴더로 옮기기
                     </button>
                   )}
+                  <button role="menuitem" onClick={() => (setMenu(null), setVersionsOf(menu.path))}>
+                    이전 버전
+                  </button>
                 </>
               )}
               <hr />
@@ -535,6 +547,15 @@ export function Sidebar(props: Props) {
 
       {showKeys && <ShortcutsDialog onClose={() => (flushSync(() => setShowKeys(false)), workspaceButton.current?.focus())} />}
       {showMcp && <McpDialog onClose={() => (flushSync(() => setShowMcp(false)), workspaceButton.current?.focus())} />}
+
+      {versionsOf !== null && (
+        <VersionsDialog
+          path={versionsOf}
+          onCopy={(at) => (setVersionsOf(null), props.onCopyVersion(versionsOf, at))}
+          onRestore={(at) => (closeVersions(), props.onRestoreVersion(versionsOf, at))}
+          onClose={closeVersions}
+        />
+      )}
 
       {confirm && (
         <Modal role="alertdialog" labelledBy="trash-title" onClose={cancelTrash}>

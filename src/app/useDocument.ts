@@ -16,7 +16,7 @@ export type DocState =
 
 export interface DocStore {
   readDoc(path: string): Promise<DocSnapshot | null>;
-  saveDoc(path: string, text: string, baseVersion: string | null): Promise<SaveResult>;
+  saveDoc(path: string, text: string, baseVersion: string | null, root?: string, replacing?: boolean): Promise<SaveResult>;
   // 디스크에 쓰지 못한 입력의 복구본 (DESIGN 31.2)
   readDraft(path: string): Promise<Draft | null>;
   saveDraft(path: string, text: string): Promise<void>;
@@ -36,6 +36,7 @@ export class DocController {
   private revision = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private saving: Promise<void> | null = null;
+  private replacing = false; // 다음 저장이 사용자가 본 적 없는 디스크 내용을 덮는다
   private frozen = false; // 파일을 옮기거나 지우는 동안과 그 뒤. 옛 경로에 저장하지 않는다 (DESIGN 26.1)
   private draft: string | null = null; // 복구본 파일에 든 내용. null이면 없다
   private draftTimer: ReturnType<typeof setTimeout> | undefined;
@@ -120,6 +121,7 @@ export class DocController {
   async overwriteDisk() {
     if (this.state.status !== "open" || this.state.problem?.kind !== "conflict") return;
     this.base = this.state.problem.diskVersion; // 사용자가 본 디스크 버전 위에 쓴다. 그 사이 또 바뀌면 다시 충돌한다
+    this.replacing = true;
     this.setOpen(null);
     await this.drain();
   }
@@ -175,7 +177,7 @@ export class DocController {
         text = typeof next === "function" ? next() : next;
         await this.refreshDraft(text);
         if (this.state.status !== "open") return;
-        result = await this.store.saveDoc(this.path, text, this.base);
+        result = await this.store.saveDoc(this.path, text, this.base, undefined, this.replacing);
       } catch (e) {
         if (this.state.status !== "open") return; // 그 사이 디스크 내용으로 바꾸기로 했다
         this.pending ??= next;
@@ -192,6 +194,7 @@ export class DocController {
         return;
       }
       this.base = result.version;
+      this.replacing = false;
       if (this.state.status === "open" && this.state.problem) this.setOpen(null);
       await this.dropDraft();
     }
@@ -278,6 +281,7 @@ export class DocController {
   /** recoveredAt이 있으면 text는 복구본이다. 디스크에 없는 내용이므로 충돌로 연다. */
   private adopt(text: string | null, version: string | null, recoveredAt?: number) {
     this.base = version;
+    this.replacing = false;
     this.pending = recoveredAt === undefined ? null : text;
     this.initial = text;
     this.revision += 1;

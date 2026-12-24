@@ -119,6 +119,12 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .mcp section h3 { grid-column: 1 / -1; }
 .mcp code { font: 12px/1.5 var(--mono); background: var(--film); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; user-select: text; }
 .mcp [role="status"] { flex: 1; align-self: center; font-size: 13px; }
+.modal.versions { width: min(480px, 92vw); }
+.versions ul { list-style: none; margin: 8px 0; padding: 0; max-height: 50vh; overflow: auto; border-block: 1px solid var(--line); }
+.versions li { display: flex; align-items: center; gap: 8px; padding: 6px 4px; }
+.versions li + li { border-top: 1px solid var(--line); }
+.versions li span { flex: 1; }
+.versions small, .versions-rule { color: var(--soft); font-size: 13px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--caution-film); border-bottom: 1px solid var(--caution-line); padding: 6px 12px; }

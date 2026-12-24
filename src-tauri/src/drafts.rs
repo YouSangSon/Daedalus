@@ -17,10 +17,10 @@ pub struct Draft {
     pub saved_at: u64,
 }
 
-/// 작업 폴더의 복구본이 모이는 폴더. 절대 경로를 그대로 옮겨 다른 작업 폴더의 같은 이름과 섞이지 않게 한다.
-/// 맨 앞의 `/`나 `C:\`를 그대로 붙이면 `recovery`가 버려지고 원본 경로가 된다. 드라이브·서버 이름은 폴더 이름으로 쓸 수 있게 인코딩한다.
-fn drafts_of(recovery: &Path, root: &Path) -> PathBuf {
-    let mut dir = recovery.to_path_buf();
+/// 앱 데이터 폴더의 `base` 안에서 작업 폴더가 차지하는 자리. 절대 경로를 그대로 옮겨 다른 작업 폴더의 같은 이름과 섞이지 않게 한다.
+/// 맨 앞의 `/`나 `C:\`를 그대로 붙이면 `base`가 버려지고 원본 경로가 된다. 드라이브·서버 이름은 폴더 이름으로 쓸 수 있게 인코딩한다.
+pub(crate) fn place_of(base: &Path, root: &Path) -> PathBuf {
+    let mut dir = base.to_path_buf();
     for c in root.components() {
         match c {
             Component::Prefix(p) => {
@@ -34,18 +34,21 @@ fn drafts_of(recovery: &Path, root: &Path) -> PathBuf {
 }
 
 fn draft_path(recovery: &Path, root: &Path, rel: &str) -> Result<PathBuf, String> {
-    resolve(&drafts_of(recovery, root), rel)
+    resolve(&place_of(recovery, root), rel)
 }
 
 pub fn save_draft_at(recovery: &Path, root: &Path, rel: &str, text: &str) -> Result<(), String> {
     let path = draft_path(recovery, root, rel)?;
-    // 문서 내용이 그대로 들어가므로 사용자만 열 수 있게 한다. 새로 만드는 폴더에만 적용된다. Windows의 앱 데이터 폴더는 이미 사용자 전용이다
-    let dir = path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다");
+    create_private_dir(path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다"))?;
+    write_atomic(&path, text, || Ok(true)).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// 문서 내용이 그대로 들어가므로 사용자만 열 수 있게 한다. 새로 만드는 폴더에만 적용된다. Windows의 앱 데이터 폴더는 이미 사용자 전용이다.
+pub(crate) fn create_private_dir(dir: &Path) -> Result<(), String> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.recursive(true).create(dir).map_err(|e| e.to_string())?;
-    write_atomic(&path, text, || Ok(true)).map(|_| ()).map_err(|e| e.to_string())
+    builder.recursive(true).create(dir).map_err(|e| e.to_string())
 }
 
 pub fn read_draft_at(recovery: &Path, root: &Path, rel: &str) -> Result<Option<Draft>, String> {
@@ -85,7 +88,7 @@ pub fn list_drafts_at(recovery: &Path, root: &Path) -> Result<Vec<String>, Strin
         }
         Ok(())
     }
-    let base = drafts_of(recovery, root);
+    let base = place_of(recovery, root);
     let mut out = Vec::new();
     match walk(&base, &base, &mut out) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -139,7 +142,7 @@ mod tests {
         assert!(draft.saved_at > 1_700_000_000_000);
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&recovery).unwrap().permissions()) & 0o777, 0o700);
-        fs::write(drafts_of(&recovery, root).join("a/.c.dbml.daedalus-tmp"), "").unwrap();
+        fs::write(place_of(&recovery, root).join("a/.c.dbml.daedalus-tmp"), "").unwrap();
         assert_eq!(list_drafts_at(&recovery, root).unwrap(), vec!["a/b.dbml", "a/b.dbml.layout.json"]);
         clear_draft_at(&recovery, root, "a/b.dbml").unwrap();
         assert_eq!(read_draft_at(&recovery, root, "a/b.dbml").unwrap(), None);
@@ -159,8 +162,8 @@ mod tests {
     #[test]
     fn windows_drives_and_shares_stay_inside_recovery() {
         let recovery = Path::new(r"C:\app\recovery");
-        assert_eq!(drafts_of(recovery, Path::new(r"d:\ws")), recovery.join("D%3A").join("ws"));
-        assert_eq!(drafts_of(recovery, Path::new(r"\\srv\share\ws")), recovery.join("%5C%5CSRV%5CSHARE").join("ws"));
+        assert_eq!(place_of(recovery, Path::new(r"d:\ws")), recovery.join("D%3A").join("ws"));
+        assert_eq!(place_of(recovery, Path::new(r"\\srv\share\ws")), recovery.join("%5C%5CSRV%5CSHARE").join("ws"));
     }
 
     #[test]

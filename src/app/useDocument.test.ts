@@ -8,6 +8,7 @@ function memoryDisk(text: string | null) {
   const disk = {
     file: text === null ? null : { text, version: "v0" },
     saves: [] as string[],
+    replaced: [] as string[], // 이전 버전에 꼭 남기라고 하며 덮은 디스크 내용
     gate: null as Promise<void> | null, // 설정하면 저장이 이 약속이 풀릴 때까지 멈춘다
     readGate: null as Promise<void> | null,
     failNext: false,
@@ -25,7 +26,7 @@ function memoryDisk(text: string | null) {
         if (disk.failRead) throw new Error("UTF-8이 아님");
         return disk.file && { ...disk.file };
       },
-      saveDoc: async (_path: string, next: string, base: string | null): Promise<SaveResult> => {
+      saveDoc: async (_path: string, next: string, base: string | null, _root?: string, replacing?: boolean): Promise<SaveResult> => {
         await disk.gate;
         if (disk.failNext) {
           disk.failNext = false;
@@ -33,6 +34,7 @@ function memoryDisk(text: string | null) {
         }
         const current = disk.file?.version ?? null;
         if (current !== base) return { status: "conflict", diskVersion: current };
+        if (replacing && disk.file) disk.replaced.push(disk.file.text);
         disk.file = { text: next, version: `v${++n}` };
         disk.saves.push(next);
         disk.draftLog.push(`저장 ${next}`);
@@ -191,6 +193,21 @@ describe("앱 밖에서 바뀐 파일", () => {
     expect(disk.file?.text).toBe("mine 2");
     expect(problemOf(doc.getState())).toBeNull();
     expect(doc.hasUnsaved).toBe(false);
+    doc.schedule("mine 3");
+    await doc.flush();
+    expect(disk.replaced).toEqual(["theirs"]); // 덮은 디스크 내용만 이전 버전에 꼭 남기게 한다
+  });
+
+  it("덮어쓰기가 한 번 실패해도 다음 저장이 디스크 내용을 이전 버전에 남기게 한다", async () => {
+    const { disk, doc } = await opened("orig");
+    disk.editOutside("theirs");
+    doc.schedule("mine");
+    await doc.flush();
+    disk.failNext = true;
+    await doc.overwriteDisk();
+    expect(problemOf(doc.getState())).toMatchObject({ kind: "saveFailed" });
+    await doc.flush();
+    expect([disk.file?.text, disk.replaced]).toEqual(["mine", ["theirs"]]);
   });
 
   it("충돌에서 디스크 내용을 고르면 그 내용으로 편집기를 새로 연다", async () => {

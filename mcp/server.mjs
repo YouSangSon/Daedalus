@@ -4,7 +4,8 @@
 // 표준 입출력으로 한 줄에 JSON-RPC 메시지 하나씩 주고받는다. .ts를 바로 불러오므로 Node 22.18 이상이 필요하다.
 import { execFile } from "node:child_process";
 import { constants, promises as fs } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import path, { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseBoard } from "../src/board/boardFile.ts";
@@ -53,21 +54,27 @@ const diskVersion = async (path) => {
   return stat && versionOf(stat);
 };
 
-async function readDoc(root, rel) {
+/** 파일의 바이트와 버전. 없으면 null. */
+async function readBytes(root, rel) {
   const path = await resolveDoc(root, rel);
   // 읽는 도중 바뀌면 "새 버전 + 옛 내용"이 되어 다음 저장이 그 수정을 덮는다. 앞뒤 버전이 같을 때만 믿는다
   for (let i = 0; i < 3; i++) {
-    const before = await diskVersion(path);
-    if (before === null) throw new Error(`파일이 없습니다: ${rel}`);
-    const bytes = await fs.readFile(path);
-    if ((await diskVersion(path)) !== before) continue;
-    try {
-      return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), version: before }; // BOM은 떼어 준다
-    } catch {
-      throw new Error(`UTF-8 텍스트 파일이 아닙니다: ${rel}`);
-    }
+    const version = await diskVersion(path);
+    if (version === null) return null;
+    const bytes = await fs.readFile(path).catch(orMissing);
+    if (bytes && (await diskVersion(path)) === version) return { bytes, version };
   }
   throw new Error(`파일이 계속 바뀌고 있어 읽지 못했습니다: ${rel}`);
+}
+
+async function readDoc(root, rel) {
+  const file = await readBytes(root, rel);
+  if (!file) throw new Error(`파일이 없습니다: ${rel}`);
+  try {
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(file.bytes), version: file.version }; // BOM은 떼어 준다
+  } catch {
+    throw new Error(`UTF-8 텍스트 파일이 아닙니다: ${rel}`);
+  }
 }
 
 /** 임시 파일에 쓴 뒤, 디스크가 기준 버전 그대로일 때만 바꿔 넣는다. 앱에서 고친 내용을 덮지 않는다. */
@@ -112,6 +119,48 @@ export async function replace(from, to, check, windows = isWindows) {
       await new Promise((r) => setTimeout(r, 50));
     }
   }
+}
+
+// ---- 이전 버전. 앱과 같은 자리에 같은 모양으로 남겨, 앱의 문서 메뉴에서 되돌릴 수 있게 한다(src-tauri/src/history.rs) ----
+
+/** 앱 데이터 폴더의 history. Tauri의 app_data_dir과 같은 자리다. */
+function historyDir() {
+  const { APPDATA, XDG_DATA_HOME } = process.env;
+  const data = isWindows
+    ? APPDATA || join(homedir(), "AppData/Roaming")
+    : process.platform === "darwin"
+      ? join(homedir(), "Library/Application Support")
+      : XDG_DATA_HOME || join(homedir(), ".local/share");
+  return join(data, "com.daedalus.desktop/history");
+}
+
+/** drafts.rs의 place_of처럼 작업 폴더의 절대 경로를 그대로 옮긴다. 드라이브와 서버 이름은 폴더 이름으로 쓸 수 있게 인코딩한다. */
+export function versionsDir(history, root, doc, p = path) {
+  const drive = p.parse(root).root;
+  const encoded = encodeURIComponent(drive.replace(/[\\/]$/, "").toUpperCase()).replace(/[-_.!~*'()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return p.join(history, encoded, root.slice(drive.length), doc);
+}
+
+/**
+ * 저장이 덮을 내용을 남긴다. 에이전트의 저장은 파일을 통째로 바꾸므로 앱의 자동 저장과 달리 간격을 두지 않는다.
+ * 오래된 버전은 앱이 켤 때와 하루마다 솎아 낸다.
+ */
+async function keepVersion(history, root, rel) {
+  const doc = rel.replace(/\.layout\.json$/, "");
+  const dir = versionsDir(history, root, doc);
+  // 문서를 마지막에 쓴다. 쓰다 죽어 문서가 없는 버전은 앱의 목록에 나오지 않는다
+  const parts = [...(doc.endsWith(".dbml") ? [".layout.json"] : []), ""].map((ext) => ({ from: doc + ext, to: `doc${extname(doc)}${ext}` }));
+  const read = (base, names) => Promise.all(names.map(async (name) => (await readBytes(base, name))?.bytes ?? null));
+  const now = await read(root, parts.map((p) => p.from));
+  if (now.at(-1) === null) return;
+  const last = ((await fs.readdir(dir).catch(orMissing)) ?? []).filter((name) => /^\d{13}$/.test(name)).sort().at(-1);
+  if (last) {
+    const kept = await read(join(dir, last), parts.map((p) => p.to));
+    if (now.every((bytes, i) => (bytes && kept[i] ? bytes.equals(kept[i]) : bytes === kept[i]))) return;
+  }
+  const version = join(dir, String(Date.now()));
+  await fs.mkdir(version, { recursive: true, mode: 0o700 });
+  for (const [i, { to }] of parts.entries()) if (now[i]) await saveDoc(version, to, now[i], null);
 }
 
 async function listDocs(root) {
@@ -202,12 +251,14 @@ const TOOLS = {
     },
   },
   save_document: {
-    description: "문서 전체를 저장한다. 문법 오류가 있거나, 읽은 뒤 앱 등에서 바뀐 파일이면 저장하지 않고 이유를 알려 준다. 새 파일이면 base_version을 뺀다.",
+    description:
+      "문서 전체를 저장한다. 문법 오류가 있거나, 읽은 뒤 앱 등에서 바뀐 파일이면 저장하지 않고 이유를 알려 준다. 새 파일이면 base_version을 뺀다. 고치기 전 내용은 사용자가 앱의 문서 메뉴 '이전 버전'에서 되돌릴 수 있다.",
     properties: { path: docPath, text: string("파일 전체 내용"), base_version: string("read_document나 지난 save_document가 준 version") },
     required: ["path", "text"],
-    run: async (root, { path, text, base_version }) => {
+    run: async (root, { path, text, base_version }, history) => {
       const problem = problemOf(path, text);
       if (problem) throw new Error(`저장하지 않았습니다. 내용에 문제가 있습니다.\n${problem}`);
+      await keepVersion(history, root, path).catch((e) => console.error(`${path}의 이전 버전을 남기지 못했습니다: ${e.message}`));
       return `저장했습니다\nversion: ${await saveDoc(root, path, text, base_version ?? null)}`;
     },
   },
@@ -262,11 +313,11 @@ function checkArgs({ properties, required = [] }, args) {
   }
 }
 
-export async function callTool(root, name, args = {}) {
+export async function callTool(root, name, args = {}, history = historyDir()) {
   const tool = TOOLS[name];
   try {
     checkArgs(tool, args);
-    const out = await tool.run(root, args);
+    const out = await tool.run(root, args, history);
     return { content: [out].flat().map((text) => ({ type: "text", text })) };
   } catch (e) {
     return { content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true };
@@ -325,7 +376,9 @@ async function* messages(input) {
 }
 
 async function main() {
-  const root = await fs.realpath(resolve(process.argv[2] ?? "."));
+  // 앱과 같은 경로를 써야 이전 버전이 같은 자리에 남는다. Windows의 앱은 연결된 드라이브를 풀지 않는다
+  const folder = resolve(process.argv[2] ?? ".");
+  const root = isWindows ? folder : await fs.realpath(folder);
   if (!(await fs.stat(root)).isDirectory()) throw new Error(`폴더가 아닙니다: ${root}`);
   console.log = console.info = console.error; // 표준 출력에는 프로토콜 메시지만 쓴다
   // 한 번에 하나씩 처리한다. 같은 문서의 저장끼리 엇갈리지 않는다

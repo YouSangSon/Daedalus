@@ -63,7 +63,9 @@ export function DocProblem({ state, doc, label }: { state: OpenState; doc: DocCo
           {prefix}
           {problem.recoveredAt !== undefined
             ? recoveredText(problem.recoveredAt, problem.diskVersion)
-            : `${problem.diskVersion === null ? "디스크에서 이 파일이 삭제되었습니다." : "앱 밖에서 이 파일이 바뀌었습니다."} 자동 저장을 멈췄습니다. 디스크 내용은 그대로입니다.`}
+            : problem.diskVersion === null
+              ? "디스크에서 이 파일이 삭제되어 자동 저장을 멈췄습니다."
+              : "앱 밖에서 이 파일이 바뀌어 자동 저장을 멈췄습니다. 내 내용으로 덮어써도 디스크 내용은 이전 버전에 남습니다."}
           {problem.draftFailed && NO_DRAFT}
         </span>
         <Discard doc={doc} label="디스크 내용 불러오기" />

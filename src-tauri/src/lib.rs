@@ -1,6 +1,7 @@
 mod dialogs;
 mod drafts;
 mod git;
+mod history;
 mod log;
 mod workspace;
 
@@ -194,6 +195,7 @@ pub fn run() {
         .manage(QuitRequest::default())
         .setup(|app| {
             log::init(app.handle());
+            history::clean_up(app.handle());
             Ok(())
         })
         .menu(build_menu)
@@ -220,6 +222,9 @@ pub fn run() {
             drafts::read_draft,
             drafts::clear_draft,
             drafts::list_drafts,
+            history::list_versions,
+            history::read_version,
+            history::restore_version,
             dialogs::pick_workspace,
             dialogs::import_sql_file,
             dialogs::export_file,

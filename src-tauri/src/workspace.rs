@@ -48,6 +48,8 @@ pub enum SaveResult {
 pub struct WorkspaceState(pub Mutex<Option<PathBuf>>);
 
 const DOC_EXTENSIONS: [&str; 4] = [".dbml.layout.json", ".dbml", ".excalidraw", ".drawio"];
+/// ERD의 위치 파일은 `<이름>.dbml.layout.json`이다.
+pub(crate) const LAYOUT: &str = ".layout.json";
 const SKIP_DIRS: [&str; 1] = ["node_modules"];
 const MAX_DEPTH: usize = 8;
 
@@ -97,7 +99,8 @@ fn disk_version(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String> {
+/// 파일의 바이트와 버전. 없으면 None.
+pub(crate) fn read_bytes_at(root: &Path, rel: &str) -> Result<Option<(Vec<u8>, String)>, String> {
     let path = resolve(root, rel)?;
     reject_symlink_components(root, rel)?;
     let mut file = match fs::File::open(&path) {
@@ -108,22 +111,28 @@ pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String
     // 읽는 도중 파일이 바뀌면 "새 버전 + 옛 내용"이 되어 다음 저장이 그 수정을 덮는다. 앞뒤 버전이 같을 때만 믿는다.
     for _ in 0..3 {
         let before = version_of(&file.metadata().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let mut text = String::new();
+        let mut bytes = Vec::new();
         io::Seek::rewind(&mut file).map_err(|e| e.to_string())?;
-        file.read_to_string(&mut text).map_err(|e| e.to_string())?;
+        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
         let after = version_of(&file.metadata().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         if before == after {
-            // BOM이 남으면 DBML 파서가 첫 줄에서 실패한다. 파일은 다음에 저장할 때 BOM 없이 바뀐다
-            if text.starts_with('\u{feff}') {
-                text.drain(..'\u{feff}'.len_utf8());
-            }
-            return Ok(Some(DocSnapshot { text, version: after }));
+            return Ok(Some((bytes, after)));
         }
     }
     Err(format!("파일이 계속 바뀌고 있어 읽지 못했습니다: {rel}"))
 }
 
-pub fn save_doc_at(root: &Path, rel: &str, text: &str, base_version: Option<&str>) -> Result<SaveResult, String> {
+pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String> {
+    let Some((bytes, version)) = read_bytes_at(root, rel)? else { return Ok(None) };
+    let mut text = String::from_utf8(bytes).map_err(|_| format!("UTF-8 텍스트 파일이 아닙니다: {rel}"))?;
+    // BOM이 남으면 DBML 파서가 첫 줄에서 실패한다. 파일은 다음에 저장할 때 BOM 없이 바뀐다
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
+    Ok(Some(DocSnapshot { text, version }))
+}
+
+pub fn save_doc_at(root: &Path, rel: &str, content: impl AsRef<[u8]>, base_version: Option<&str>) -> Result<SaveResult, String> {
     let path = resolve(root, rel)?;
     reject_symlink_components(root, rel)?;
     let current = disk_version(&path).map_err(|e| e.to_string())?;
@@ -133,7 +142,7 @@ pub fn save_doc_at(root: &Path, rel: &str, text: &str, base_version: Option<&str
     }
     // 쓰는 동안 다른 프로그램(MCP 서버 등)이 저장했을 수 있어 바꿔 넣기 직전에 다시 본다
     let unchanged = || Ok(disk_version(&path)?.as_deref() == base_version);
-    Ok(match write_atomic(&path, text, unchanged).map_err(|e| e.to_string())? {
+    Ok(match write_atomic(&path, content, unchanged).map_err(|e| e.to_string())? {
         Some(version) => SaveResult::Saved { version },
         None => SaveResult::Conflict { disk_version: disk_version(&path).map_err(|e| e.to_string())? },
     })
@@ -142,7 +151,7 @@ pub fn save_doc_at(root: &Path, rel: &str, text: &str, base_version: Option<&str
 /// 같은 폴더의 임시 파일에 쓰고 fsync한 뒤 rename한다. 쓰는 도중 죽어도 원본은 이전 내용 그대로다.
 /// 돌려주는 버전은 임시 파일을 닫은 뒤, rename하기 전에 읽는다. Windows는 핸들을 닫을 때 수정 시각을 확정하고, rename은 수정 시각을 바꾸지 않는다.
 /// `may_replace`는 rename 직전마다 부른다. false면 원본을 그대로 두고 None을 돌려준다.
-pub(crate) fn write_atomic(path: &Path, text: &str, may_replace: impl Fn() -> io::Result<bool>) -> io::Result<Option<String>> {
+pub(crate) fn write_atomic(path: &Path, content: impl AsRef<[u8]>, may_replace: impl Fn() -> io::Result<bool>) -> io::Result<Option<String>> {
     let dir = path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다");
     let name = path.file_name().expect("resolve가 파일 이름을 확인했다").to_string_lossy();
     let tmp = dir.join(format!(".{name}.daedalus-tmp"));
@@ -154,7 +163,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str, may_replace: impl Fn() -> io
             _ => {}
         }
         let mut file = fs::File::create_new(&tmp)?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(content.as_ref())?;
         // 기존 파일의 권한을 새 파일로 옮긴다. Windows의 권한은 읽기 전용 표시뿐이라, 옮기면 임시 파일을 지우지도 못한다
         if let Some(permissions) = permissions.filter(|_| cfg!(unix)) {
             file.set_permissions(permissions)?;
@@ -352,7 +361,6 @@ pub fn create_folder_at(root: &Path, rel: &str) -> Result<(), String> {
 /// 문서 이름 바꾸기와 옮기기. ERD는 위치 파일을 함께 옮긴다. 파일 수정 시각이 그대로라 버전 문자열도 그대로다.
 /// 확인과 rename 사이에 다른 프로그램이 같은 이름을 만들면 덮어쓴다. save_doc과 같은 1인용 허용이다.
 pub fn move_doc_at(root: &Path, from: &str, to: &str) -> Result<(), String> {
-    const LAYOUT: &str = ".layout.json";
     if from.ends_with(LAYOUT) || to.ends_with(LAYOUT) {
         return Err("위치 파일은 직접 옮기지 않습니다".into());
     }
@@ -464,7 +472,7 @@ fn move_to_trash(_: &Path) -> Result<(), String> {
 
 /// 문서(ERD는 위치 파일까지) 또는 폴더를 휴지통으로 보낸다. 무엇인지는 디스크가 정한다.
 pub fn trash_at(root: &Path, rel: &str) -> Result<(), String> {
-    if rel.ends_with(".layout.json") {
+    if rel.ends_with(LAYOUT) {
         return Err("위치 파일은 직접 지우지 않습니다".into());
     }
     let (doc, folder) = (resolve_moved_doc(root, rel), resolve_folder(root, rel));
@@ -475,10 +483,10 @@ pub fn trash_at(root: &Path, rel: &str) -> Result<(), String> {
         return move_to_trash(&folder?);
     }
     move_to_trash(&doc?)?;
-    let layout = root.join(format!("{rel}.layout.json"));
+    let layout = root.join(format!("{rel}{LAYOUT}"));
     if rel.ends_with(".dbml") && existing(&layout)?.is_some() {
         // .dbml은 이미 휴지통에 있어 되돌릴 수 있다. 남은 위치 파일 이름을 알려 준다.
-        move_to_trash(&layout).map_err(|e| format!("{rel}은 휴지통으로 보냈지만 위치 파일 {rel}.layout.json은 남았습니다: {e}"))?;
+        move_to_trash(&layout).map_err(|e| format!("{rel}은 휴지통으로 보냈지만 위치 파일 {rel}{LAYOUT}은 남았습니다: {e}"))?;
     }
     Ok(())
 }
@@ -553,9 +561,12 @@ pub async fn folder_contents(state: State<'_, WorkspaceState>, path: String) -> 
 
 /// 옮기기와 휴지통은 저장과 같은 잠금을 쥐어, 앱 안의 저장과 줄을 세운다.
 #[tauri::command]
-pub async fn move_doc(state: State<'_, WorkspaceState>, from: String, to: String) -> Result<(), String> {
+pub async fn move_doc(app: AppHandle, state: State<'_, WorkspaceState>, from: String, to: String) -> Result<(), String> {
     let guard = open_root(&state)?;
-    move_doc_at(guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?, &from, &to)
+    let root = guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?;
+    move_doc_at(root, &from, &to)?;
+    crate::history::after_move(&app, root, &from, &to);
+    Ok(())
 }
 
 #[tauri::command]
@@ -571,17 +582,20 @@ pub async fn read_doc(state: State<'_, WorkspaceState>, path: String) -> Result<
 
 #[tauri::command]
 pub async fn save_doc(
+    app: AppHandle,
     state: State<'_, WorkspaceState>,
     path: String,
     text: String,
     base_version: Option<String>,
     root: Option<String>, // 이 작업 폴더일 때만 저장한다. 오래 걸린 일이 그 사이 연 다른 폴더를 고치지 않게
+    replacing: Option<bool>, // 충돌에서 내 내용으로 덮는다
 ) -> Result<SaveResult, String> {
     let guard = open_root(&state)?;
     let current = guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?;
     if root.is_some_and(|root| root != current.to_string_lossy()) {
         return Err("작업 폴더가 바뀌어 저장하지 않았습니다".into());
     }
+    crate::history::before_save(&app, current, &path, replacing == Some(true))?;
     save_doc_at(current, &path, &text, base_version.as_deref())
 }
 

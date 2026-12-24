@@ -33,6 +33,11 @@ export interface Draft {
   text: string;
   savedAt: number;
 }
+/** 문서의 이전 버전 (DESIGN 42). at은 그 내용이 바뀌기 직전의 시각(ms) */
+export interface Version {
+  at: number;
+  bytes: number;
+}
 export type SaveResult =
   | { status: "saved"; version: string }
   | { status: "conflict"; diskVersion: string | null };
@@ -53,13 +58,16 @@ export const api = {
   moveDoc: (from: string, to: string) => invoke<void>("move_doc", { from, to }),
   trash: (path: string) => invoke<void>("trash", { path }),
   readDoc: (path: string) => invoke<DocSnapshot | null>("read_doc", { path }),
-  /** root를 주면 지금 작업 폴더가 그것일 때만 저장한다. */
-  saveDoc: (path: string, text: string, baseVersion: string | null, root?: string) =>
-    invoke<SaveResult>("save_doc", { path, text, baseVersion, root }),
+  /** root를 주면 지금 작업 폴더가 그것일 때만 저장한다. replacing: 다른 프로그램이 쓴 내용을 덮으므로 이전 버전에 꼭 남긴다. */
+  saveDoc: (path: string, text: string, baseVersion: string | null, root?: string, replacing?: boolean) =>
+    invoke<SaveResult>("save_doc", { path, text, baseVersion, root, replacing }),
   saveDraft: (path: string, text: string) => invoke<void>("save_draft", { path, text }),
   readDraft: (path: string) => invoke<Draft | null>("read_draft", { path }),
   clearDraft: (path: string) => invoke<void>("clear_draft", { path }),
   listDrafts: () => invoke<string[]>("list_drafts"),
+  listVersions: (path: string) => invoke<Version[]>("list_versions", { path }),
+  readVersion: (path: string, at: number) => invoke<string>("read_version", { path, at }),
+  restoreVersion: (path: string, at: number) => invoke<void>("restore_version", { path, at }),
   importSqlFile: async (): Promise<ImportedFile | null> => {
     const file = await invoke<{ name: string; bytes: number[] } | null>("import_sql_file");
     return file && { name: file.name, text: decodeSql(new Uint8Array(file.bytes)) };

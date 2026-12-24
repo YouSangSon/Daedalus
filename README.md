@@ -28,6 +28,15 @@ Mac은 ⌘, Windows는 Ctrl을 씁니다. 앱에서는 왼쪽 위 폴더 이름�
 | 왼쪽 목록 접기와 펼치기 | ⌘\ | Ctrl+\ |
 | 목록에서 이름 바꾸기 / 휴지통 | F2 / ⌘⌫ | F2 / Delete |
 
+## 실수로 지운 내용 되돌리기
+
+문서는 0.5초 뒤에 저절로 저장되므로, 저장하기 전 내용을 따로 남겨 둡니다. 왼쪽 목록에서 문서를 오른쪽 클릭해 "이전 버전"을 고르면 그때의 내용으로 되돌리거나 사본으로 열 수 있습니다. 코딩 에이전트가 고친 것도 되돌릴 수 있습니다.
+
+30일 동안 이 컴퓨터에만 둡니다. 지운 문서의 내용도 그때까지 남으므로, 바로 없애야 하면 앱을 끄고 아래 폴더를 지웁니다.
+
+- Mac: `~/Library/Application Support/com.daedalus.desktop/history`
+- Windows: `%APPDATA%\com.daedalus.desktop\history`
+
 ## Windows에 설치하기
 
 [Releases](https://github.com/YouSangSon/Daedalus/releases/latest)에서 `Daedalus_…_x64-setup.exe`를 받아 실행합니다. 서명하지 않은 파일이라 Windows가 "PC 보호" 창을 띄우면 "추가 정보"를 누르고 "실행"을 누릅니다. 새 버전이 나오면 앱 위쪽에 알림이 뜹니다.

@@ -1,18 +1,21 @@
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, promises, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { callTool, gitPath, problemOf, replace, windowsNameOk } from "./server.mjs";
+import { callTool, gitPath, problemOf, replace, versionsDir, windowsNameOk } from "./server.mjs";
 
-let root;
-beforeEach(() => void (root = realpathSync(mkdtempSync(join(tmpdir(), "daedalus-mcp-")))));
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+let root, history; // history: 이전 버전을 시험 폴더에 남겨 사용자의 앱 데이터를 건드리지 않는다
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), "daedalus-mcp-")));
+  history = mkdtempSync(join(tmpdir(), "daedalus-mcp-history-"));
+});
+afterEach(() => [root, history].forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
 const call = async (name, args) => {
-  const r = await callTool(root, name, args);
+  const r = await callTool(root, name, args, history);
   return { error: r.isError === true, text: r.content.map((c) => c.text).join("\n") };
 };
 const versionIn = (r) => /version: (\S+)/.exec(r.text)[1];
@@ -39,6 +42,43 @@ it("읽은 뒤 바뀌었거나 이미 있는 파일은 덮어쓰지 않는다", 
   rmSync(join(root, "a.dbml"));
   expect((await call("save_document", { path: "a.dbml", text: USERS, base_version: old })).text).toContain("지워졌습니다");
   expect(readdirSync(root)).toEqual([]);
+});
+
+it("고치기 전 내용을 앱의 이전 버전 자리에 남긴다", async () => {
+  mkdirSync(join(root, "db"));
+  const save = async (text) => call("save_document", { path: "db/a.dbml", text, base_version: versionIn(await call("read_document", { path: "db/a.dbml" })) });
+  const versions = () => readdirSync(join(history, root, "db/a.dbml")).sort();
+  const kept = (at, ext = "") => readFileSync(join(history, root, "db/a.dbml", at, `doc.dbml${ext}`), "utf8");
+  await call("save_document", { path: "db/a.dbml", text: USERS });
+  expect(readdirSync(history)).toEqual([]); // 덮은 것이 없다
+  writeFileSync(join(root, "db/a.dbml.layout.json"), '{"version":1,"tables":{}}');
+  expect((await save("// 1\n")).error).toBe(false);
+  await new Promise((r) => setTimeout(r, 5)); // 같은 ms에 두 번 남기지 않는다
+  expect((await save("// 2\n")).error).toBe(false);
+  const [first, second, ...more] = versions();
+  expect([more, first, kept(first), kept(first, ".layout.json"), kept(second)]).toEqual([[], expect.stringMatching(/^\d{13}$/), USERS, '{"version":1,"tables":{}}', "// 1\n"]);
+  if (process.platform !== "win32") expect(statSync(join(history, root)).mode & 0o777).toBe(0o700);
+  // 저장하지 못했으면 같은 내용이 또 남지 않는다
+  for (let i = 0; i < 2; i++) expect((await call("save_document", { path: "db/a.dbml", text: "", base_version: "0-0" })).error).toBe(true);
+  expect(versions().length).toBe(3);
+});
+
+it("이전 버전을 남기지 못해도 저장한다", async () => {
+  await call("save_document", { path: "a.dbml", text: USERS });
+  rmSync(history, { recursive: true });
+  writeFileSync(history, "폴더가 아니다");
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const saved = await call("save_document", { path: "a.dbml", text: "", base_version: versionIn(await call("read_document", { path: "a.dbml" })) });
+  expect([saved.error, file("a.dbml")]).toEqual([false, ""]);
+  expect(log.mock.calls[0][0]).toContain("이전 버전을 남기지 못했습니다");
+  log.mockRestore();
+});
+
+// src-tauri의 history.rs와 drafts.rs도 같은 자리를 검사한다
+it("이전 버전의 자리가 앱과 같다", () => {
+  if (process.platform !== "win32") expect(versionsDir("/data/history", "/ws/한글 폴더", "db/a.dbml")).toBe("/data/history/ws/한글 폴더/db/a.dbml");
+  expect(versionsDir("C:\\app\\history", "d:\\ws", "db/a.dbml", win32)).toBe("C:\\app\\history\\D%3A\\ws\\db\\a.dbml");
+  expect(versionsDir("C:\\app\\history", "\\\\srv-1\\share\\ws", "a.dbml", win32)).toBe("C:\\app\\history\\%5C%5CSRV%2D1%5CSHARE\\ws\\a.dbml");
 });
 
 it("다시 시도하는 사이 바뀌었으면 덮지 않는다", async () => {

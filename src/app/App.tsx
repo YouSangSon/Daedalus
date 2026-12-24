@@ -18,10 +18,10 @@ import { onCommand, tabFor } from "./shortcuts";
 import { Sidebar } from "./Sidebar";
 import { Tabs } from "./Tabs";
 import { addDoc, addFolder, docList, moveItem, removeItem, type Edit } from "./docList";
-import { affectedTabs } from "./fileOps";
+import { affectedTabs, kindOf, splitExt } from "./fileOps";
 import { getVersion } from "@tauri-apps/api/app";
 import { newerVersion } from "./update";
-import { checkAllDocs, flushAll, flushTab, freezeTabs, isTabStopped, isTabUnsaved, thawTabs, unsavedTabs } from "./useDocument";
+import { checkAllDocs, flushAll, flushTab, freezeTabs, isTabStopped, isTabUnsaved, reloadTabs, thawTabs, unsavedTabs } from "./useDocument";
 
 const NEW_DOC: Record<DocKind, { ext: string; text: string }> = {
   erd: { ext: ".dbml", text: "" },
@@ -350,6 +350,22 @@ export default function App() {
     );
   }
 
+  /** 이전 버전으로 되돌린다. 되돌리기 전 내용도 버전으로 남는다 (DESIGN 42). */
+  async function restoreVersion(path: string, at: number) {
+    const restored = await relocate(affectedTabs(tabs, path, false), (listing) => listing, () => api.restoreVersion(path, at), (open) => void reloadTabs(open));
+    if (!restored) return;
+    openDoc(path);
+    setNotice("되돌렸습니다. 되돌리기 전 내용도 이전 버전에 남아 있습니다.");
+  }
+
+  async function copyVersion(path: string, at: number) {
+    try {
+      await createDoc(kindOf(path), `${splitExt(path)[0]} 사본`, await api.readVersion(path, at), true);
+    } catch (e) {
+      report(e);
+    }
+  }
+
   async function createFolder(path: string) {
     try {
       await api.createFolder(path);
@@ -496,6 +512,8 @@ export default function App() {
         onCreateFolder={createFolder}
         onMove={moveDoc}
         onTrash={trashItem}
+        onCopyVersion={(path, at) => void copyVersion(path, at)}
+        onRestoreVersion={(path, at) => void restoreVersion(path, at)}
         onFolderContents={(path) => api.folderContents(path).catch((e) => (report(e), null))}
       />
       <main className="main">
