@@ -1,6 +1,6 @@
 //! 대화상자는 Rust가 띄운다. 프런트엔드는 임의의 경로를 작업 폴더로 지정할 수 없다.
 
-use crate::workspace::{open_root, remember_workspace, to_workspace, Workspace, WorkspaceState};
+use crate::workspace::{explain, open_root, remember_workspace, to_workspace, Workspace, WorkspaceState};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use std::io::Read;
@@ -55,7 +55,7 @@ pub async fn import_sql_file(app: AppHandle) -> Result<Option<ImportedFile>, Str
 /// 상한까지만 읽는다. 크기는 메타데이터가 아니라 실제로 읽은 양으로 판단한다.
 fn read_import(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(max + 1).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
+    std::fs::File::open(path).and_then(|file| file.take(max + 1).read_to_end(&mut bytes)).map_err(explain)?;
     if bytes.len() as u64 > max {
         return Err(format!("파일이 너무 큽니다. {}MB까지 가져올 수 있습니다", max / 1024 / 1024));
     }
@@ -116,6 +116,6 @@ pub async fn export_file(app: AppHandle, request: Request<'_>) -> Result<Option<
         return Ok(None);
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(explain)?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }

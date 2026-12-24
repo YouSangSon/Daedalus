@@ -86,6 +86,38 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// 운영체제의 오류를 무슨 일인지와 할 일로 바꾼다. 원래 문구는 찾아볼 때 쓰게 괄호에 남긴다. 앱이 쓴 문구(운영체제 번호가 없음)는 그대로 둔다.
+pub(crate) fn explain(e: io::Error) -> String {
+    use io::ErrorKind::*;
+    let Some(code) = e.raw_os_error() else { return e.to_string() };
+    let text = match e.kind() {
+        StorageFull | QuotaExceeded => "디스크에 남은 공간이 없습니다. 파일을 지우거나 옮겨 공간을 비워 주세요",
+        ReadOnlyFilesystem => "읽기 전용 디스크라 쓸 수 없습니다. 다른 디스크의 폴더로 옮겨 주세요",
+        // 제어된 폴더 액세스가 막아도 Windows는 접근 거부로만 답한다. 드물게 파일이 없다고도 한다
+        PermissionDenied if cfg!(windows) => "Windows가 접근을 막았습니다. 폴더의 권한을 확인하고, Windows 보안의 '제어된 폴더 액세스'를 켰다면 Daedalus를 허용해 주세요",
+        NotFound if cfg!(windows) => "파일이나 폴더를 찾지 못했습니다. 옮기거나 지우지 않았다면 드라이브의 연결과 Windows 보안의 '제어된 폴더 액세스'를 확인해 주세요",
+        // macOS의 개인정보 보호와 Finder의 잠금은 EPERM으로, 파일 권한은 EACCES로 답한다
+        PermissionDenied if code == 1 => "macOS가 접근을 막았습니다. 파일이 잠겨 있지 않은지, 시스템 설정의 '개인정보 보호 및 보안 > 파일 및 폴더'에서 Daedalus를 허용했는지 확인해 주세요",
+        PermissionDenied => "이 파일이나 폴더를 다룰 권한이 없습니다. Finder의 '정보 가져오기'에서 권한을 확인해 주세요",
+        NotFound => "파일이나 폴더를 찾지 못했습니다. 옮기거나 지우지 않았는지 확인해 주세요",
+        InvalidFilename => "이름이 너무 길거나 쓸 수 없는 글자가 있습니다. 이름을 바꿔 주세요",
+        TimedOut | NotConnected | HostUnreachable | NetworkUnreachable | NetworkDown | StaleNetworkFileHandle | ConnectionReset => {
+            "네트워크 드라이브와 연결이 끊겼습니다. 연결을 확인한 뒤 다시 해 주세요"
+        }
+        Deadlock => ONLINE_ONLY, // macOS는 내려받지 못한 iCloud 파일을 EDEADLK로 답한다
+        _ if cfg!(windows) => match code {
+            21 | 55 | 59 | 64 | 1167 => "디스크나 네트워크 드라이브와 연결이 끊겼습니다. 연결을 확인한 뒤 다시 해 주세요",
+            32 | 33 => "다른 프로그램이 이 파일을 쓰고 있습니다. 그 프로그램에서 파일을 닫아 주세요",
+            358..=398 | 404 | 426 => ONLINE_ONLY, // ERROR_CLOUD_FILE_*
+            _ => DISK,
+        },
+        _ => DISK,
+    };
+    const ONLINE_ONLY: &str = "온라인에만 있는 파일을 내려받지 못했습니다. 인터넷 연결과 OneDrive나 iCloud Drive의 상태를 확인해 주세요";
+    const DISK: &str = "디스크가 읽거나 쓰지 못했습니다. 디스크의 연결과 상태를 확인해 주세요";
+    format!("{text} ({e})")
+}
+
 fn version_of(meta: &fs::Metadata) -> io::Result<String> {
     let modified = meta.modified()?.duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
     Ok(format!("{}-{}", modified.as_nanos(), meta.len()))
@@ -106,15 +138,15 @@ pub(crate) fn read_bytes_at(root: &Path, rel: &str) -> Result<Option<(Vec<u8>, S
     let mut file = match fs::File::open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(explain(e)),
     };
     // 읽는 도중 파일이 바뀌면 "새 버전 + 옛 내용"이 되어 다음 저장이 그 수정을 덮는다. 앞뒤 버전이 같을 때만 믿는다.
     for _ in 0..3 {
-        let before = version_of(&file.metadata().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let before = version_of(&file.metadata().map_err(explain)?).map_err(explain)?;
         let mut bytes = Vec::new();
-        io::Seek::rewind(&mut file).map_err(|e| e.to_string())?;
-        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        let after = version_of(&file.metadata().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        io::Seek::rewind(&mut file).map_err(explain)?;
+        file.read_to_end(&mut bytes).map_err(explain)?;
+        let after = version_of(&file.metadata().map_err(explain)?).map_err(explain)?;
         if before == after {
             return Ok(Some((bytes, after)));
         }
@@ -135,16 +167,16 @@ pub fn read_doc_at(root: &Path, rel: &str) -> Result<Option<DocSnapshot>, String
 pub fn save_doc_at(root: &Path, rel: &str, content: impl AsRef<[u8]>, base_version: Option<&str>) -> Result<SaveResult, String> {
     let path = resolve(root, rel)?;
     reject_symlink_components(root, rel)?;
-    let current = disk_version(&path).map_err(|e| e.to_string())?;
+    let current = disk_version(&path).map_err(explain)?;
     // 기준 버전과 디스크가 같을 때만 쓴다. 둘 다 None이면 새 파일을 만든다.
     if current.as_deref() != base_version {
         return Ok(SaveResult::Conflict { disk_version: current });
     }
     // 쓰는 동안 다른 프로그램(MCP 서버 등)이 저장했을 수 있어 바꿔 넣기 직전에 다시 본다
     let unchanged = || Ok(disk_version(&path)?.as_deref() == base_version);
-    Ok(match write_atomic(&path, content, unchanged).map_err(|e| e.to_string())? {
+    Ok(match write_atomic(&path, content, unchanged).map_err(explain)? {
         Some(version) => SaveResult::Saved { version },
-        None => SaveResult::Conflict { disk_version: disk_version(&path).map_err(|e| e.to_string())? },
+        None => SaveResult::Conflict { disk_version: disk_version(&path).map_err(explain)? },
     })
 }
 
@@ -343,7 +375,7 @@ fn reject_symlink_components(root: &Path, rel: &str) -> Result<(), String> {
             Ok(meta) if meta.file_type().is_symlink() => return Err(format!("심볼릭 링크가 든 경로는 다루지 않습니다: {rel}")),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()), // 없는 부분부터는 링크일 수 없다
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(explain(e)),
         }
     }
     Ok(())
@@ -353,7 +385,7 @@ fn existing(path: &Path) -> Result<Option<fs::Metadata>, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+        Err(e) => Err(format!("{}: {}", path.display(), explain(e))),
     }
 }
 
@@ -383,7 +415,7 @@ pub fn create_folder_at(root: &Path, rel: &str) -> Result<(), String> {
     fs::create_dir(&path).map_err(|e| match e.kind() {
         io::ErrorKind::AlreadyExists => format!("{rel} 폴더가 이미 있습니다"),
         io::ErrorKind::NotFound => format!("{rel}의 상위 폴더가 없습니다"),
-        _ => e.to_string(),
+        _ => explain(e),
     })
 }
 
@@ -419,9 +451,9 @@ pub fn move_doc_at(root: &Path, from: &str, to: &str) -> Result<(), String> {
         layout = existing(&src_layout)?.is_some().then_some((src_layout, dst_layout));
     }
 
-    fs::rename(&src, &dst).map_err(|e| e.to_string())?;
+    fs::rename(&src, &dst).map_err(explain)?;
     if let Some((src_layout, dst_layout)) = layout {
-        if let Err(e) = fs::rename(&src_layout, &dst_layout) {
+        if let Err(e) = fs::rename(&src_layout, &dst_layout).map_err(explain) {
             return Err(match fs::rename(&dst, &src) {
                 Ok(()) => format!("위치 파일을 옮기지 못해 되돌렸습니다: {e}"),
                 Err(back) => format!("위치 파일을 옮기지 못했고 되돌리지도 못했습니다({back}). 지금 {to}와 {from}{LAYOUT}에 있습니다: {e}"),
@@ -463,7 +495,7 @@ pub fn folder_contents_at(root: &Path, rel: &str) -> Result<FolderContents, Stri
     let path = resolve_folder(root, rel)?;
     reject_symlink_components(root, rel)?;
     let mut out = FolderContents { docs: 0, others: 0, capped: false };
-    count(&path, &mut out).map_err(|e| e.to_string())?;
+    count(&path, &mut out).map_err(explain)?;
     Ok(out)
 }
 
@@ -535,9 +567,9 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
 
 pub fn remember_workspace(app: &AppHandle, root: &Path) -> Result<(), String> {
     let path = settings_path(app)?;
-    fs::create_dir_all(path.parent().expect("설정 파일에는 부모 폴더가 있다")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(path.parent().expect("설정 파일에는 부모 폴더가 있다")).map_err(explain)?;
     let json = serde_json::json!({ "lastWorkspace": root });
-    write_atomic(&path, &json.to_string(), || Ok(true)).map(drop).map_err(|e| e.to_string())
+    write_atomic(&path, &json.to_string(), || Ok(true)).map(drop).map_err(explain)
 }
 
 fn remembered_workspace(app: &AppHandle) -> Option<PathBuf> {
@@ -575,7 +607,7 @@ pub async fn list_docs(state: State<'_, WorkspaceState>, max_depth: usize) -> Re
     tauri::async_runtime::spawn_blocking(move || list_docs_at(&root, max_depth.min(MAX_DEPTH)))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+        .map_err(explain)
 }
 
 #[tauri::command]
@@ -810,6 +842,65 @@ pub(crate) mod tests {
         fs::set_permissions(root.join("a.dbml"), fs::Permissions::from_mode(0o600)).unwrap();
         saved_version(save_doc_at(&root, "a.dbml", "y", Some(&v1)).unwrap());
         assert_eq!(fs::metadata(root.join("a.dbml")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn os_errors_say_what_happened_and_what_to_do_and_keep_the_original_text() {
+        #[cfg(unix)]
+        let cases = [(libc::ENOSPC, "공간을 비워"), (libc::EROFS, "읽기 전용 디스크"), (libc::EACCES, "권한"), (libc::EPERM, "개인정보 보호"), (libc::ENOTCONN, "네트워크"), (libc::EIO, "디스크")];
+        #[cfg(windows)]
+        let cases = [(112, "공간을 비워"), (19, "읽기 전용 디스크"), (5, "제어된 폴더 액세스"), (64, "네트워크"), (32, "다른 프로그램"), (389, "OneDrive")];
+        for (code, todo) in cases {
+            let text = explain(io::Error::from_raw_os_error(code));
+            assert!(text.contains(todo) && text.contains(&format!("(os error {code})")), "{text}");
+            assert!(!text.ends_with('.'), "화면이 뒤에 문장을 잇는다: {text}");
+        }
+        assert_eq!(explain(io::Error::other("앱이 쓴 문구")), "앱이 쓴 문구");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_write_permission_keeps_the_file_and_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root();
+        write(&root, "a.dbml", "original");
+        let version = read_doc_at(&root, "a.dbml").unwrap().unwrap().version;
+        fs::set_permissions(&*root, fs::Permissions::from_mode(0o555)).unwrap();
+        let saved = save_doc_at(&root, "a.dbml", "new", Some(&version));
+        fs::set_permissions(&*root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(saved.unwrap_err().contains("권한"));
+        assert_eq!(fs::read_to_string(root.join("a.dbml")).unwrap(), "original");
+        saved_version(save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap()); // 원인이 사라지면 그대로 저장된다
+    }
+
+    /// 실제로 가득 찬 디스크에서 본다. 디스크 이미지를 만들어 붙이느라 몇 초가 걸려 따로 부른다: `cargo test full_disk -- --ignored`
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn a_full_disk_keeps_the_file_and_saves_again_after_making_room() {
+        let tmp = temp_root();
+        let (image, disk) = (tmp.join("small.dmg"), tmp.join("disk"));
+        let hdiutil = |args: &[&str], path: &Path| std::process::Command::new("hdiutil").args(args).arg(path).status().unwrap().success();
+        fs::create_dir(&disk).unwrap();
+        assert!(hdiutil(&["create", "-quiet", "-size", "10m", "-fs", "APFS", "-volname", "daedalus-test"], &image));
+        assert!(hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint", disk.to_str().unwrap()], &image));
+        let result = std::panic::catch_unwind(|| {
+            let original = "o".repeat(300_000);
+            let version = saved_version(save_doc_at(&disk, "a.dbml", &original, None).unwrap());
+            let mut filler = fs::File::create(disk.join("filler")).unwrap();
+            while filler.write_all(&[1; 64 * 1024]).is_ok() {}
+            drop(filler);
+            let bigger = "n".repeat(3_000_000);
+            let full = save_doc_at(&disk, "a.dbml", &bigger, Some(&version)).unwrap_err();
+            assert!(full.contains("공간을 비워"), "{full}");
+            assert_eq!(fs::read_to_string(disk.join("a.dbml")).unwrap(), original);
+            assert_eq!(list_docs_at(&disk, 0).unwrap().docs.len(), 1);
+            assert!(!names(&disk).iter().any(|n| n.ends_with("tmp")), "{:?}", names(&disk));
+            fs::remove_file(disk.join("filler")).unwrap();
+            saved_version(save_doc_at(&disk, "a.dbml", &bigger, Some(&version)).unwrap());
+        });
+        assert!(hdiutil(&["detach", "-quiet", "-force"], &disk));
+        result.unwrap();
     }
 
     #[test]
