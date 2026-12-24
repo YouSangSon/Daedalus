@@ -5,12 +5,12 @@ import { convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/element/transform";
 import { api } from "../api";
 import { DocNotOpen, DocProblem } from "../app/DocStatus";
-import { useDocument } from "../app/useDocument";
+import { sameProblem, useDocument } from "../app/useDocument";
 import { boardText } from "../board/boardFile";
 import { DbmlEditor, goTo } from "./DbmlEditor";
 import { ErdDiagram } from "./ErdDiagram";
 import type { SqlDialect } from "./exportErd";
-import { EMPTY_LAYOUT, parseLayout } from "./layout";
+import { EMPTY_LAYOUT, layoutPathOf, parseLayout } from "./layout";
 import { MigrationDialog } from "./MigrationDialog";
 import { EMPTY_MODEL, type ErdModel } from "./model";
 import type { DbmlDiagnostic } from "./parse";
@@ -19,7 +19,6 @@ import { runSql } from "./sqlClient";
 import { Splitter } from "./Splitter";
 
 const PARSE_DELAY_MS = 250;
-export const layoutPathOf = (path: string) => `${path}.layout.json`;
 
 // 열린 ERD 탭의 지금 텍스트. 보드의 "ERD에서 갱신"이 저장을 기다리지 않고 편집기의 텍스트를 쓴다 (DESIGN 26.3).
 const liveTexts = new Map<string, () => string>();
@@ -113,7 +112,7 @@ export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard
   return (
     <div className="pane">
       {text.state.status === "open" && <DocProblem state={text.state} doc={text.doc} />}
-      {layout.state.status === "open" && <DocProblem state={layout.state} doc={layout.doc} label="위치 파일" />}
+      {layout.state.status === "open" && !sameProblem(text.doc, layout.doc) && <DocProblem state={layout.state} doc={layout.doc} label="위치 파일" />}
       <div className="erd-editor">
         <div className="erd-text">
           {text.state.status === "open" ? (
@@ -129,7 +128,7 @@ export function ErdEditor({ path, onCreateBoard }: { path: string; onCreateBoard
         ) : diskLayout === null && overwriteRevision !== layoutRevision ? (
           <p className="pane-message error">
             위치 파일을 읽을 수 없습니다(병합 충돌 표시나 JSON 오류). 파일을 고치고 앱으로 돌아오면 다시 읽습니다.{" "}
-            <button onClick={() => setOverwriteRevision(layoutRevision)}>새로 배치해 덮어쓰기</button>
+            <button onClick={() => (layout.doc.keepNext(), setOverwriteRevision(layoutRevision))}>새로 배치해 덮어쓰기</button>
           </p>
         ) : (
           <ErdDiagram

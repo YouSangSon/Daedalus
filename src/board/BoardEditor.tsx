@@ -25,7 +25,7 @@ import { DocNotOpen, DocProblem } from "../app/DocStatus";
 import { Icon } from "../app/icons";
 import { Menu, menuAt, type MenuAt } from "../app/Menu";
 import { useDark } from "../app/useDark";
-import { useDocument, type DocController } from "../app/useDocument";
+import { keepNow, useDocument, type DocController } from "../app/useDocument";
 import { linkOf } from "../bridge/boardSync";
 import { parseBoard, savedState } from "./boardFile";
 import { planBoardSync, repointScene } from "./syncBoard";
@@ -220,13 +220,14 @@ function Board({ initial, onScene, doc, name }: BoardProps) {
       const plan = await planBoardSync(scene);
       if (plan.status === "missing") return void showMissing(plan.source); // 목록이 늦어도 버튼을 붙잡지 않는다
       if (plan.status === "failed") return setNote({ ok: false, text: plan.message });
-      // 계획하는 동안 사람이 보드를 고쳤으면 그 고침을 덮지 않는다
-      if (hashElementsVersion(board.getSceneElements()) !== before) return setNote({ ok: false, text: "계산하는 동안 보드가 바뀌었습니다. 다시 눌러 주세요." });
       const { added, removed, changed } = plan.report;
       setOutdated(false);
       if (added + removed + changed === 0) return setNote({ ok: true, text: "이미 ERD와 같습니다." });
       // 실행 취소 기록은 탭을 오가면 사라지므로 실행 취소만 믿지 않고 먼저 묻는다. 확인한 뒤 지울 개수가 바뀌었으면 다시 묻는다
       if (removed > 0 && removed !== confirmed) return setConfirmRemove(removed);
+      await keepNow(doc); // 실행 취소 기록이 사라진 뒤에도 갱신하기 전으로 돌아갈 수 있게 한다 (DESIGN 43.2)
+      // 계획하는 동안 사람이 보드를 고쳤으면 그 고침을 덮지 않는다
+      if (hashElementsVersion(board.getSceneElements()) !== before) return setNote({ ok: false, text: "계산하는 동안 보드가 바뀌었습니다. 다시 눌러 주세요." });
       // 한 번에 넣어 실행 취소 한 번에 갱신 전체가 되돌아간다. 저장은 자동 저장이 한다
       board.updateScene({ elements: plan.elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
       const placed = added > 0 ? " 새 요소는 보드 아래에 놓았습니다(그룹 바탕 크기는 다시 맞추지 않습니다)." : "";

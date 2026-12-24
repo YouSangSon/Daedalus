@@ -37,9 +37,10 @@ export interface Draft {
 export interface Version {
   at: number;
   bytes: number;
+  beforeShrink: boolean; // 이 내용 다음에 크게 줄었다
 }
 export type SaveResult =
-  | { status: "saved"; version: string }
+  | { status: "saved"; version: string; historyError?: string | null } // historyError: 덮은 내용을 이전 버전에 남기지 못한 이유
   | { status: "conflict"; diskVersion: string | null };
 export interface Commit {
   hash: string;
@@ -68,6 +69,9 @@ export const api = {
   listVersions: (path: string) => invoke<Version[]>("list_versions", { path }),
   readVersion: (path: string, at: number) => invoke<string>("read_version", { path, at }),
   restoreVersion: (path: string, at: number) => invoke<void>("restore_version", { path, at }),
+  keepVersion: (path: string, text: string, layout: string | null) => invoke<void>("keep_version", { path, text, layout }),
+  /** 문서 하나의 이전 버전을 모두 지운다. path가 없으면 모든 작업 폴더의 것을 지운다. */
+  clearVersions: (path?: string) => invoke<void>("clear_versions", { path }),
   importSqlFile: async (): Promise<ImportedFile | null> => {
     const file = await invoke<{ name: string; bytes: number[] } | null>("import_sql_file");
     return file && { name: file.name, text: decodeSql(new Uint8Array(file.bytes)) };
