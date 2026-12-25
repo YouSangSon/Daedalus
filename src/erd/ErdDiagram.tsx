@@ -10,15 +10,17 @@ import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/element/t
 import { api } from "../api";
 import { Icon } from "../app/icons";
 import { Menu, menuAt, type MenuAt } from "../app/Menu";
+import { erdCommandOf, KEYS } from "../app/shortcuts";
 import { boxOf, erdToBoard } from "../bridge/erdToBoard";
 import { renderErdImage, SQL_DIALECTS, type SqlDialect } from "./exportErd";
 import {
-  groupNodes, keepUnchanged, positionUpdates, sameEdge, sameNode, toFlow,
+  groupNodes, keepUnchanged, noteNodeId, positionUpdates, sameEdge, sameNode, toFlow,
   type ErdFlowNode, type PlacedFlowNode, type RefFlowEdge, type TableFlowNode,
 } from "./flow";
 import { GroupNode } from "./GroupNode";
-import { autoLayout, carryRenamed, estimateSize, own, placeNewNotes, placeNewTables, serializeLayout, type LayoutFile, type Rect, type XY } from "./layout";
-import type { ErdModel, TableId } from "./model";
+import { autoLayout, carryRenamed, estimateSize, own, placeNewNotes, placeNewTables, renamedTable, serializeLayout, type LayoutFile, type Rect } from "./layout";
+import { NO_HISTORY, record, renameTable, travel, type History } from "./layoutHistory";
+import type { ErdModel } from "./model";
 import { NoteNode, NoteResizeEnd } from "./NoteNode";
 import { RefEdge } from "./RefEdge";
 import { TableNode } from "./TableNode";
@@ -58,7 +60,13 @@ function Diagram({ model, ready, outdated, stale, initialLayout, onLayoutChange,
   const [layout, setLayout] = useState(initialLayout);
   const latest = useRef(layout); // 비동기 정렬이 끝났을 때 최신 배치 위에 더하기 위해 둔다
   const lastText = useRef(serializeLayout(initialLayout));
-  const [beforeArrange, setBeforeArrange] = useState<Record<TableId, XY> | null>(null);
+  // 배치 되돌리기 기록. 위치 파일을 앱 밖에서 바꿔 다시 읽으면 새로 마운트돼 비워진다. 옛 배치로 되돌리면 밖에서 바꾼 것을 덮는다.
+  const [history, setHistory] = useState(NO_HISTORY);
+  const latestHistory = useRef(history);
+  const keepHistory = useCallback((next: History) => {
+    latestHistory.current = next;
+    setHistory(next);
+  }, []);
   // 위치 파일을 다시 읽어 새로 마운트된 뒤에는 옛 인스턴스가 저장하지 않는다(늦게 끝난 정렬, 화면 이동 끝 이벤트).
   const alive = useRef(true);
   useEffect(() => {
@@ -77,6 +85,14 @@ function Diagram({ model, ready, outdated, stale, initialLayout, onLayoutChange,
       onLayoutChange(text);
     },
     [onLayoutChange],
+  );
+  /** 사용자가 옮긴 것. 되돌릴 수 있게 기억한다. 앱이 스스로 자리를 준 것은 update로 저장만 한다. */
+  const commit = useCallback(
+    (next: LayoutFile) => {
+      keepHistory(record(latestHistory.current, latest.current, next, Date.now()));
+      update(next);
+    },
+    [keepHistory, update],
   );
 
   // 그려진 노드는 실제 크기를, 아직 안 그려진 노드는 추정 크기를 쓴다.
@@ -98,8 +114,11 @@ function Diagram({ model, ready, outdated, stale, initialLayout, onLayoutChange,
     const prev = lastModel.current;
     lastModel.current = model;
     const carried = carryRenamed(prev, model, latest.current.tables);
-    if (carried !== latest.current.tables) update({ ...latest.current, tables: carried });
-    setBeforeArrange((before) => before && carryRenamed(prev, model, before));
+    if (carried !== latest.current.tables) {
+      const { from, to } = renamedTable(prev, model)!;
+      keepHistory(renameTable(latestHistory.current, from, to));
+      update({ ...latest.current, tables: carried });
+    }
     const current = latest.current;
     if (model.tables.length > 0 && !model.tables.some((t) => current.tables[t.id])) {
       let cancelled = false; // 메모는 정렬이 끝나 이 효과가 다시 돌 때 놓는다
@@ -113,7 +132,7 @@ function Diagram({ model, ready, outdated, stale, initialLayout, onLayoutChange,
     const tables = placeNewTables(model, current.tables, sizes, noteRects);
     const notes = placeNewNotes(model, current.notes, model.tables.flatMap((t) => (tables[t.id] ? [{ ...tables[t.id], ...sizes[t.id] }] : [])));
     if (tables !== current.tables || notes !== current.notes) update({ ...current, tables, notes });
-  }, [model, outdated, layout.tables, layout.notes, sizesOf, update]); // 정렬 되돌리기로 위치가 빠진 테이블도 다시 놓는다
+  }, [model, outdated, layout.tables, layout.notes, sizesOf, update, keepHistory]); // 되돌리기로 위치가 빠진 테이블도 다시 놓는다
 
   const flow = useMemo(() => toFlow(model, { tables: layout.tables, notes: layout.notes }, view), [model, layout.tables, layout.notes, view]);
   const [nodes, setNodes, onNodesChange] = useNodesState<PlacedFlowNode>([]);
@@ -159,33 +178,70 @@ function Diagram({ model, ready, outdated, stale, initialLayout, onLayoutChange,
       const saved = latest.current;
       const { live, tables, notes } = positionUpdates(changes.getByType("position"), model, saved, tableNodes);
       if (live) setNodes((prev) => prev.map((n) => (live[n.id] ? { ...n, position: live[n.id] } : n)));
-      if (tables) setBeforeArrange(null); // 정렬 뒤에 손으로 옮겼으면 되돌리기가 그 이동까지 지우지 않게 한다
-      if (tables || notes) update({ ...saved, tables: tables ?? saved.tables, notes: notes ?? saved.notes });
+      if (tables || notes) commit({ ...saved, tables: tables ?? saved.tables, notes: notes ?? saved.notes });
     },
-    [onNodesChange, setNodes, model, tableNodes, update],
+    [onNodesChange, setNodes, model, tableNodes, commit],
   );
-  const saveNoteBox = useCallback((note: string, box: Rect) => update({ ...latest.current, notes: { ...latest.current.notes, [note]: box } }), [update]);
+  const saveNoteBox = useCallback((note: string, box: Rect) => commit({ ...latest.current, notes: { ...latest.current.notes, [note]: box } }), [commit]);
   const onMoveEnd = useCallback((_: unknown, viewport: Viewport) => update({ ...latest.current, viewport }), [update]);
 
   async function arrange() {
-    const before = latest.current.tables;
     const positions = await autoLayout(model, sizesOf(model));
-    setBeforeArrange(before);
-    update({ ...latest.current, tables: positions }); // 텍스트에서 사라진 테이블의 위치는 이때 정리된다
+    commit({ ...latest.current, tables: positions }); // 텍스트에서 사라진 테이블의 위치는 이때 정리된다
     requestAnimationFrame(() => void flowApi.fitView({ ...FIT, duration: 200 }));
   }
 
-  function undoArrange() {
-    if (!beforeArrange) return;
-    update({ ...latest.current, tables: beforeArrange });
-    setBeforeArrange(null);
-  }
-
   const root = useRef<HTMLDivElement>(null);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const goBack = useCallback(
+    (way: "undo" | "redo") => {
+      const done = travel(latestHistory.current, way, latest.current);
+      if (!done) return;
+      keepHistory(done.history);
+      update({ ...latest.current, ...done.places });
+      // 바뀐 것이 보이지 않으면 되돌아간 줄 모른다. 화면 밖이면 그쪽을 보여 주고, 지금 보기에 없으면 글로 알린다
+      const moved = [...done.tables, ...done.notes.map(noteNodeId)].filter((id) => flowApi.getNode(id));
+      setNote(moved.length > 0 ? null : { ok: true, text: `지금 그림에 없는 테이블의 배치를 ${way === "undo" ? "되돌렸습니다" : "다시 바꿨습니다"}.` });
+      requestAnimationFrame(() => {
+        const screen = root.current?.querySelector(".react-flow")?.getBoundingClientRect();
+        if (!screen || moved.length === 0) return;
+        const { x, y, zoom } = flowApi.getViewport();
+        const seen = { x: -x / zoom, y: -y / zoom, width: screen.width / zoom, height: screen.height / zoom };
+        if (!moved.some((id) => flowApi.isNodeIntersecting({ id }, seen))) void flowApi.fitView({ ...FIT, nodes: moved.map((id) => ({ id })), duration: 200 });
+      });
+    },
+    [keepHistory, update, flowApi],
+  );
+  // 글 편집기와 입력 칸은 자기 글을 되돌린다. 그 밖에는 보이는 ERD의 배치를 되돌린다. 왼쪽 목록에서는 파일 작업을 되돌리려는 것일 수 있어 두고 본다.
+  useEffect(() => {
+    const listening = () =>
+      !root.current!.closest("[hidden]") &&
+      !document.querySelector(".modal-backdrop, .menu-backdrop") &&
+      !document.activeElement?.closest(".cm-editor, input, .sidebar");
+    const onKeyDown = (e: KeyboardEvent) => {
+      const command = erdCommandOf(e);
+      if (!command || e.defaultPrevented || !listening()) return;
+      e.preventDefault(); // 두면 웹 화면이 마지막으로 고친 글을 되돌린다
+      goBack(command);
+    };
+    // Mac의 편집 메뉴를 마우스로 고르면 키 없이 이 이벤트만, 마지막으로 고친 편집기로 온다
+    const onBeforeInput = (e: InputEvent) => {
+      if (!e.inputType.startsWith("history") || !listening()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      goBack(e.inputType === "historyUndo" ? "undo" : "redo");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("beforeinput", onBeforeInput, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("beforeinput", onBeforeInput, true);
+    };
+  }, [goBack]);
+
   const [dialect, setDialect] = useState<SqlDialect>("postgres");
   const [exporting, setExporting] = useState(false);
   const [exportMenu, setExportMenu] = useState<MenuAt | null>(null);
-  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
 
   async function runExport(task: () => Promise<string | null>, failure = "내보내지 못했습니다") {
     setExporting(true);
@@ -228,12 +284,12 @@ function Diagram({ model, ready, outdated, stale, initialLayout, onLayoutChange,
           <Icon name="tidy" />
           <span>자동 정렬</span>
         </button>
-        {beforeArrange && (
-          <button className="tool undo" title="정렬 되돌리기" aria-label="정렬 되돌리기" onClick={undoArrange}>
-            <Icon name="undo" />
-            <span>정렬 되돌리기</span>
-          </button>
-        )}
+        <button className="tool" title={`배치 되돌리기 (${KEYS.undo})`} aria-label="배치 되돌리기" onClick={() => goBack("undo")} disabled={history.past.length === 0}>
+          <Icon name="undo" />
+        </button>
+        <button className="tool" title={`배치 다시 하기 (${KEYS.redo})`} aria-label="배치 다시 하기" onClick={() => goBack("redo")} disabled={history.future.length === 0}>
+          <Icon name="undo" className="mirrored" />
+        </button>
         {model.views.length > 0 && (
           <select value={view?.name ?? ""} onChange={(e) => chooseView(e.target.value || null)} aria-label="보기">
             <option value="">전체</option>

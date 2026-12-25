@@ -130,19 +130,22 @@ export function placeNewTables(
   return { ...saved, ...rowsBelow([...placed, ...others], missing.map((t) => ({ id: t.id, size: sizes[t.id] }))) };
 }
 
-/**
- * 표 이름을 바꾸면 위치를 새 이름으로 옮긴다. 직전 모델에서 표 하나가 사라지고 하나가 생겼고 컬럼 이름 목록이 같을 때만 이름을 바꾼 것으로 본다.
- * 새 이름의 위치가 이미 있거나 둘 이상 바뀌었으면 saved를 그대로 돌려준다.
- */
-export function carryRenamed(prev: ErdModel, next: ErdModel, saved: Record<TableId, XY>): Record<TableId, XY> {
+/** 직전 모델에서 표 하나가 사라지고 하나가 생겼고 컬럼 이름 목록이 같으면 이름을 바꾼 것으로 본다. 둘 이상 바뀌었으면 null. */
+export function renamedTable(prev: ErdModel, next: ErdModel): { from: TableId; to: TableId } | null {
   const without = (a: ErdModel, b: ErdModel) => a.tables.filter((t) => !b.tables.some((u) => u.id === t.id));
   const [gone, ...otherGone] = without(prev, next);
   const [born, ...otherBorn] = without(next, prev);
-  if (!gone || !born || otherGone.length > 0 || otherBorn.length > 0) return saved;
+  if (!gone || !born || otherGone.length > 0 || otherBorn.length > 0) return null;
   const names = (t: ErdTable) => JSON.stringify(t.columns.map((c) => c.name));
-  if (!own(saved, gone.id) || own(saved, born.id) || names(gone) !== names(born)) return saved;
-  const { [gone.id]: spot, ...rest } = saved;
-  return { ...rest, [born.id]: spot };
+  return names(gone) === names(born) ? { from: gone.id, to: born.id } : null;
+}
+
+/** 표 이름을 바꾸면 위치를 새 이름으로 옮긴다. 이름을 바꾼 것이 아니거나 새 이름의 위치가 이미 있으면 saved를 그대로 돌려준다. */
+export function carryRenamed(prev: ErdModel, next: ErdModel, saved: Record<TableId, XY>): Record<TableId, XY> {
+  const renamed = renamedTable(prev, next);
+  if (!renamed || !own(saved, renamed.from) || own(saved, renamed.to)) return saved;
+  const { [renamed.from]: spot, ...rest } = saved;
+  return { ...rest, [renamed.to]: spot };
 }
 
 /** 위치가 없는 메모를 테이블과 메모 전부의 아래에 200×120으로 놓는다. 놓을 것이 없으면 saved를 그대로 돌려준다. */

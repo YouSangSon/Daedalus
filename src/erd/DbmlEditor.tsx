@@ -1,7 +1,7 @@
 // CodeMirror 6 DBML 편집기. 문법 색상과 오류 줄 표시 (DESIGN 2·7).
 import { useEffect, useRef } from "react";
 import { basicSetup, EditorView } from "codemirror";
-import { Compartment, EditorState, type Text } from "@codemirror/state";
+import { Compartment, EditorState, Prec, type Text } from "@codemirror/state";
 import { placeholder } from "@codemirror/view";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
@@ -28,6 +28,17 @@ const colors = HighlightStyle.define([
   { tag: tags.string, color: "var(--code-string)" },
   { tag: tags.comment, color: "var(--code-comment)" },
 ]);
+// 웹 화면의 실행 취소 기록은 하나뿐이라, 다른 곳에서 누른 ⌘Z도 마지막으로 고친 편집기에 온다.
+// 받아들이면 보이지 않는 탭의 글까지 되돌리고 저장하므로, 초점이 이 편집기에 있을 때만 듣는다.
+const undoOnlyWhenFocused = Prec.highest(
+  EditorView.domEventHandlers({
+    beforeinput(e, view) {
+      if (!e.inputType.startsWith("history") || document.activeElement === view.contentDOM) return false;
+      e.preventDefault();
+      return true;
+    },
+  }),
+);
 const theme = new Compartment(); // 커서, 찾기 창, 풍선 도움말은 CodeMirror의 밝은 색과 어두운 색을 쓴다
 
 interface Props {
@@ -51,6 +62,7 @@ export function DbmlEditor({ initial, diagnostics, onChange }: Props) {
       state: EditorState.create({
         doc: initial,
         extensions: [
+          undoOnlyWhenFocused,
           basicSetup,
           dbmlLanguage,
           syntaxHighlighting(colors),
