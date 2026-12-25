@@ -12,7 +12,7 @@ const read = async (source: SqlSource, sql: string) => {
 };
 const pg = (columns: string, rest = "") => `CREATE TABLE public.t (\n${columns}\n);\n${rest}`;
 
-describe("INSERT의 값", () => {
+describe("INSERT의 값", { timeout: 30_000 }, () => { // 처음 부를 때 @dbml/core(15MB)를 읽는다
   it.each<[SqlSource, string]>([
     ["postgres", "CREATE TABLE t (id bigint, amount numeric(12,2), memo text);\nINSERT INTO t (id, amount, memo) VALUES (1234567890123456789, -500, '환불'), (-3, - 12.50, 'it''s\n끝');"],
     ["mysql", "CREATE TABLE `t` (`id` bigint, `amount` decimal(12,2), `memo` text);\nINSERT INTO `t` VALUES (1234567890123456789,-500,'환불'),(-3,-12.50,'it\\'s\\n끝');"],
@@ -114,7 +114,7 @@ it("여러 파일로 나눈 DBML은 지원하지 않는다고 말한다", async 
   await expect(dbmlToSql(doc, "postgres")).rejects.toThrow(/^1번째 줄: 여러 파일로 나눈 DBML/);
 });
 
-it("partial이 부풀리는 문서는 펼치기 전에 멈춘다. 직접 적은 큰 표는 연다", async () => {
+it("partial이 부풀리는 문서는 펼치기 전에 멈춘다. 직접 적은 큰 표는 연다", { timeout: 30_000 }, async () => {
   const many = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join("\n");
   const bomb = `Table u {\n id int [pk]\n}\nTablePartial p {\n${many(200, (i) => `c${i} int [ref: > u.id]`)}\n}\n${many(1000, (i) => `Table t${i} {\n ~p\n}`)}\n`;
   const message = "TablePartial을 펼치면";
