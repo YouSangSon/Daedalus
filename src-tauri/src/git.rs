@@ -443,9 +443,9 @@ mod tests {
     #[test]
     fn a_repository_git_refuses_is_reported_with_the_reason() {
         let Some((bin, root)) = repo_with("one") else { return };
-        // git이 스스로를 시험할 때 쓰는 변수. 소유자가 다른 폴더와 같은 길을 탄다
+        // git이 스스로를 시험할 때 쓰는 변수. 소유자가 다른 폴더와 같은 길을 탄다. 시험하는 컴퓨터의 safe.directory=*는 읽지 않게 한다
         let other_owner = root.join("git");
-        script(&other_owner, &format!("GIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '{}' \"$@\"", bin.display()));
+        script(&other_owner, &format!("GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '{}' \"$@\"", bin.display()));
         let error = log_with(&other_owner, &root, "a.dbml").unwrap_err();
         assert!(error.starts_with("다른 사용자가 소유한 저장소") && error.contains("git config --global --add safe.directory"), "{error}");
 

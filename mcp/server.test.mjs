@@ -61,8 +61,9 @@ it("읽은 뒤 바뀌었거나 이미 있는 파일은 덮어쓰지 않는다", 
 it("고치기 전 내용을 앱의 이전 버전 자리에 남긴다", async () => {
   mkdirSync(join(root, "db"));
   const save = async (text) => call("save_document", { path: "db/a.dbml", text, base_version: versionIn(await call("read_document", { path: "db/a.dbml" })) });
-  const versions = () => readdirSync(join(history, root, "db/a.dbml")).sort();
-  const kept = (at, ext = "") => readFileSync(join(history, root, "db/a.dbml", at, `doc.dbml${ext}`), "utf8");
+  const dir = versionsDir(history, root, "db/a.dbml");
+  const versions = () => readdirSync(dir).sort();
+  const kept = (at, ext = "") => readFileSync(join(dir, at, `doc.dbml${ext}`), "utf8");
   await call("save_document", { path: "db/a.dbml", text: USERS });
   expect(readdirSync(history)).toEqual([]); // 덮은 것이 없다
   writeFileSync(join(root, "db/a.dbml.layout.json"), '{"version":1,"tables":{}}');
@@ -76,7 +77,7 @@ it("고치기 전 내용을 앱의 이전 버전 자리에 남긴다", async () 
   for (let i = 0; i < 2; i++) expect((await call("save_document", { path: "db/a.dbml", text: "// 3\n", base_version: "0-0" })).error).toBe(true);
   expect(versions().length).toBe(3);
   // 크게 줄기 직전의 것에만 표시한다. 이미 남긴 내용이면 그 버전에 표시한다
-  const marked = () => versions().filter((at) => existsSync(join(history, root, "db/a.dbml", at, "before-shrink")));
+  const marked = () => versions().filter((at) => existsSync(join(dir, at, "before-shrink")));
   expect(marked()).toEqual([first]); // USERS(긴 내용) 다음에 "// 1"이 왔다
   expect((await save("")).error).toBe(false);
   expect([versions().length, marked()]).toEqual([3, [first, versions()[2]]]);
@@ -307,7 +308,8 @@ it.skipIf(process.platform === "win32")("소유자가 다른 저장소는 이유
   for (const dir of ["objects", "refs"]) mkdirSync(join(root, ".git", dir), { recursive: true });
   writeFileSync(join(root, ".git/HEAD"), "ref: refs/heads/main\n");
   const fake = join(root, "fake-git");
-  script(fake, `GIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '${await gitPath()}' "$@"`);
+  // 시험하는 컴퓨터가 모든 폴더를 믿게 해 두었으면(safe.directory=*) 거절하지 않으므로 그 설정을 읽지 않게 한다
+  script(fake, `GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '${await gitPath()}' "$@"`);
   await expect(serverGit(root, ["rev-parse", "HEAD"], fake)).rejects.toThrow("소유자가");
   script(fake, `echo $$ > '${root}/pid'; exec sleep 60`);
   await expect(serverGit(root, ["rev-parse", "HEAD"], fake, 1000)).rejects.toThrow("1초 안에");
