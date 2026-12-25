@@ -255,9 +255,10 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .erd-stats, .erd-stale { flex: 1; min-width: 0; padding: 0 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .erd-stats { color: var(--soft); }
 .erd-stale { color: var(--caution); }
-/* 좁으면 기호만 남긴다. 이름은 title과 aria-label에 있다. 되돌리기나 보기 고르기가 있으면 자리가 더 든다 */
-@container (max-width: 580px) { .tool span { display: none; } }
-@container (max-width: 780px) { .erd-toolbar:has(select, .undo) .tool span { display: none; } }
+.icon.mirrored { transform: scaleX(-1); }
+/* 좁으면 기호만 남긴다. 이름은 title과 aria-label에 있다. 보기 고르기가 있으면 자리가 더 든다 */
+@container (max-width: 640px) { .tool span { display: none; } }
+@container (max-width: 780px) { .erd-toolbar:has(select) .tool span { display: none; } }
 .erd-note { flex: none; margin: 0; padding: 4px 10px; font-size: 12px; color: var(--good); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .erd-note.error { color: var(--bad); }
 .board-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
@@ -265,6 +266,20 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .board-sync-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--bad); vertical-align: middle; }
 .erd-diagram .react-flow { flex: 1; --xy-background-color: var(--paper); --xy-edge-stroke: var(--edge); }
 .erd-diagram .react-flow__edge.near .react-flow__edge-path { stroke: var(--blue); stroke-width: 2.5; }
+/* 고른 것과 초점이 간 것. 작게 보아도 같은 굵기로 보이게 배율로 나눈다 */
+.react-flow__node:is(:focus-visible, .selected) :is(.erd-table, .erd-sticky) { outline: calc(2px / var(--zoom, 1)) solid var(--blue); outline-offset: calc(2px / var(--zoom, 1)); }
+.erd-diagram .react-flow__edge:is(:focus-visible, .selected) .react-flow__edge-path { stroke: var(--blue); stroke-width: calc(2.5px / var(--zoom, 1)); }
+.erd-move > div { display: flex; gap: 2px; padding: 4px; background: var(--paper); border: 1px solid var(--edge); border-radius: 6px; }
+.erd-move button { min-width: 28px; height: 28px; padding: 0 6px; border: none; background: none; font-size: 12px; }
+.erd-move .left { transform: rotate(180deg); } .erd-move .up { transform: rotate(-90deg); } .erd-move .down { transform: rotate(90deg); }
+.modal.erd-find { width: min(520px, 92vw); }
+.erd-find input { width: 100%; box-sizing: border-box; font: inherit; color: var(--ink); background: var(--paper); padding: 6px 8px; border: 1px solid var(--edge); border-radius: 5px; }
+.erd-find ul { list-style: none; margin: 8px 0; padding: 0; max-height: 50vh; overflow: auto; }
+.erd-find li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 8px; border-radius: 5px; font: 13px var(--mono); overflow-wrap: anywhere; }
+.erd-find li:hover { background: var(--film); }
+.erd-find li[aria-selected="true"] { background: var(--tint); color: var(--tint-ink); }
+.erd-find small { flex: none; font-family: system-ui, sans-serif; color: inherit; }
+.erd-find p { margin: 0; font-size: 12px; color: var(--soft); }
 .erd-empty { color: var(--soft); font-size: 13px; }
 .erd-diagram .react-flow__controls-button { padding: 4px; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--paper); } /* 전역 button 스타일을 되돌린다 */
 
@@ -281,7 +296,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .erd-diagram .react-flow__node-tableGroup { pointer-events: none !important; }
 .erd-group { position: relative; width: 100%; height: 100%; box-sizing: border-box; border: 2px solid; border-radius: 8px; }
 .erd-group-fill { position: absolute; inset: 0; border-radius: 6px; opacity: 0.12; }
-.erd-group-label { position: relative; display: inline-block; height: 26px; line-height: 26px; padding: 0 10px; border-radius: 5px 0 6px 0; color: #fff; font: 600 12px system-ui, sans-serif; white-space: nowrap; pointer-events: auto; cursor: grab; }
+.erd-group-label { position: relative; display: inline-block; height: 26px; line-height: 26px; padding: 0 10px; border-radius: 5px 0 6px 0; font: 600 12px system-ui, sans-serif; white-space: nowrap; pointer-events: auto; cursor: grab; }
 .erd-sticky { width: 100%; height: 100%; box-sizing: border-box; padding: 8px 10px; overflow: auto; background: var(--note); border: 1px solid var(--shadow); border-radius: 4px; color: var(--note-ink); font: 12px/1.5 system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
 .erd-sticky.plain { background: transparent; border-color: var(--edge); }
 .modal.migration { width: min(960px, 92vw); max-height: 88vh; display: flex; flex-direction: column; }

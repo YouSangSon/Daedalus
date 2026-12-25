@@ -189,7 +189,7 @@ DiagramView money {
     expect(elements.slice(0, 2).map(keyOf)).toEqual(["group:billing", "group-label:billing"]);
     const [bg, label] = elements;
     expect(bg).toMatchObject({ type: "rectangle", x: 276, y: -52, width: 248, height: 336, strokeColor: "#2da44e", backgroundColor: "#2da44e" });
-    expect(label).toMatchObject({ type: "text", text: "billing", strokeColor: "#2da44e" });
+    expect(label).toMatchObject({ type: "text", text: "billing", strokeColor: "#1e1e1e" });
     expect(label.x).toBeGreaterThan(bg.x!);
     expect(label.y).toBeGreaterThan(bg.y!);
   });
