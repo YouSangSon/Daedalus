@@ -1,7 +1,7 @@
 //! 저장하지 못한 입력의 복구본 (DESIGN 31.2). 앱 데이터 폴더의 `recovery/<문서의 절대 경로>`에 원문 그대로 둔다.
 //! 언제 쓰고 지울지는 프런트엔드의 DocController가 정한다. 여기서는 경로를 검사하고 파일만 다룬다.
 
-use crate::workspace::{current_root, rel_text, resolve, write_atomic, WorkspaceState};
+use crate::workspace::{current_root, explain, rel_text, resolve, write_atomic, WorkspaceState};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -40,7 +40,7 @@ fn draft_path(recovery: &Path, root: &Path, rel: &str) -> Result<PathBuf, String
 pub fn save_draft_at(recovery: &Path, root: &Path, rel: &str, text: &str) -> Result<(), String> {
     let path = draft_path(recovery, root, rel)?;
     create_private_dir(path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다"))?;
-    write_atomic(&path, text, || Ok(true)).map(|_| ()).map_err(|e| e.to_string())
+    write_atomic(&path, text, || Ok(true)).map(|_| ()).map_err(explain)
 }
 
 /// 문서 내용이 그대로 들어가므로 사용자만 열 수 있게 한다. 새로 만드는 폴더에만 적용된다. Windows의 앱 데이터 폴더는 이미 사용자 전용이다.
@@ -48,7 +48,7 @@ pub(crate) fn create_private_dir(dir: &Path) -> Result<(), String> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.recursive(true).create(dir).map_err(|e| e.to_string())
+    builder.recursive(true).create(dir).map_err(explain)
 }
 
 pub fn read_draft_at(recovery: &Path, root: &Path, rel: &str) -> Result<Option<Draft>, String> {
@@ -60,13 +60,13 @@ pub fn read_draft_at(recovery: &Path, root: &Path, rel: &str) -> Result<Option<D
     match read() {
         Ok(draft) => Ok(Some(draft)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(explain(e)),
     }
 }
 
 pub fn clear_draft_at(recovery: &Path, root: &Path, rel: &str) -> Result<(), String> {
     match fs::remove_file(draft_path(recovery, root, rel)?) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(explain(e)),
         _ => Ok(()),
     }
 }
@@ -91,7 +91,7 @@ pub fn list_drafts_at(recovery: &Path, root: &Path) -> Result<Vec<String>, Strin
     let base = place_of(recovery, root);
     let mut out = Vec::new();
     match walk(&base, &base, &mut out) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(explain(e)),
         _ => {}
     }
     out.sort();

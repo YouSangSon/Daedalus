@@ -25,15 +25,21 @@ serde_json = "1"
 percent-encoding = "2"
 time = "0.3" # 기록의 시각. Tauri가 이미 쓴다
 
-# 휴지통(DESIGN 26.1). Tauri가 이미 쓰는 크레이트라 새로 받지 않고 기능만 켠다.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
+# std에 없는 시스템 호출(fsync, access, fcopyfile, kill). Tauri가 이미 쓰는 크레이트다.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
-# 휴지통과 "같은 파일인지" 확인. 둘 다 Tauri가 이미 쓰는 크레이트다.
+# 휴지통(DESIGN 26.1)과 기록에 남길 운영체제 버전. Tauri가 이미 쓰는 크레이트라 새로 받지 않고 기능만 켠다.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSProcessInfo", "NSString", "NSURL"] }
+
+# 휴지통, "같은 파일인지" 확인, 화면 프로세스의 죽음, 운영체제 버전. single-instance 말고는 Tauri가 이미 쓰는 크레이트다.
 [target.'cfg(windows)'.dependencies]
 same-file = "1"
 tauri-plugin-single-instance = "2"
+webview2-com = "0.39"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-version = "0.1"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

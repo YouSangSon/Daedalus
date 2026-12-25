@@ -21,11 +21,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Listing } from "../api";
 import { docList } from "../app/docList";
+import { REMOTE_IMAGES_REMOVED, withoutRemoteImages } from "../app/exportSvg";
 import { DocNotOpen, DocProblem } from "../app/DocStatus";
 import { Icon } from "../app/icons";
 import { Menu, menuAt, type MenuAt } from "../app/Menu";
 import { useDark } from "../app/useDark";
-import { useDocument, type DocController } from "../app/useDocument";
+import { keepNow, useDocument, type DocController } from "../app/useDocument";
 import { linkOf } from "../bridge/boardSync";
 import { parseBoard, savedState } from "./boardFile";
 import { planBoardSync, repointScene } from "./syncBoard";
@@ -75,7 +76,7 @@ export function BoardEditor({ path, active, onCreateBoard }: Props) {
 function loadBoard(text: string | null): { scene: Scene; lost: string[] } | string {
   const data = parseBoard(text);
   const retry = "파일을 고치고 앱으로 돌아오면 다시 읽습니다.";
-  if (data === null) return `화이트보드 파일을 읽을 수 없습니다(JSON 오류나 Excalidraw 파일이 아님). ${retry}`;
+  if (data === null) return `화이트보드 파일을 읽을 수 없습니다(JSON 오류이거나, Excalidraw 파일이 아니거나, 이 앱보다 새 형식). ${retry}`;
   // 다른 도구가 만든 파일에는 id나 선의 점이 빠져 있기도 하다. Excalidraw도 id를 새로 주고 너비·높이로 점을 채우지만,
   // 점이 모자란 선은 채운 뒤에 지운다. 잃지 않게 먼저 채운다
   const elements = (data.elements ?? []).map((e) => {
@@ -163,13 +164,17 @@ function Board({ initial, onScene, doc, name }: BoardProps) {
       if (elements.length === 0) throw new Error("보드가 비어 있습니다");
       // 밝은 테마, 배경은 보드의 배경색이 기본값이다
       const data = { elements, appState: board.getAppState(), files: board.getFiles() };
-      const bytes =
-        kind === "png"
-          ? new Uint8Array(await (await exportScene({ type: "png", data })).arrayBuffer())
-          : // outerHTML은 줄바꿈 없는 공백을 XML에 없는 &nbsp;로 써서 파일이 읽히지 않는다. Excalidraw의 serializeSvg와 같은 처리다
-            new TextEncoder().encode((await exportScene({ type: "svg", data })).outerHTML.replace(/&nbsp;/g, "\u00a0"));
+      let bytes: Uint8Array;
+      let removed = 0;
+      if (kind === "png") bytes = new Uint8Array(await (await exportScene({ type: "png", data })).arrayBuffer());
+      else {
+        // outerHTML은 줄바꿈 없는 공백을 XML에 없는 &nbsp;로 써서 파일이 읽히지 않는다. Excalidraw의 serializeSvg와 같은 처리다
+        const local = withoutRemoteImages((await exportScene({ type: "svg", data })).outerHTML.replace(/&nbsp;/g, "\u00a0"));
+        removed = local.removed;
+        bytes = new TextEncoder().encode(local.svg);
+      }
       const saved = await api.exportFile(bytes, `${name}.${kind}`);
-      if (saved) setNote({ ok: true, text: `저장했습니다: ${saved}` });
+      if (saved) setNote({ ok: true, text: `저장했습니다: ${saved}${removed ? `. ${REMOTE_IMAGES_REMOVED}` : ""}` });
     } catch (e) {
       setNote({ ok: false, text: `내보내지 못했습니다: ${e instanceof Error ? e.message : String(e)}` });
     } finally {
@@ -220,13 +225,14 @@ function Board({ initial, onScene, doc, name }: BoardProps) {
       const plan = await planBoardSync(scene);
       if (plan.status === "missing") return void showMissing(plan.source); // 목록이 늦어도 버튼을 붙잡지 않는다
       if (plan.status === "failed") return setNote({ ok: false, text: plan.message });
-      // 계획하는 동안 사람이 보드를 고쳤으면 그 고침을 덮지 않는다
-      if (hashElementsVersion(board.getSceneElements()) !== before) return setNote({ ok: false, text: "계산하는 동안 보드가 바뀌었습니다. 다시 눌러 주세요." });
       const { added, removed, changed } = plan.report;
       setOutdated(false);
       if (added + removed + changed === 0) return setNote({ ok: true, text: "이미 ERD와 같습니다." });
       // 실행 취소 기록은 탭을 오가면 사라지므로 실행 취소만 믿지 않고 먼저 묻는다. 확인한 뒤 지울 개수가 바뀌었으면 다시 묻는다
       if (removed > 0 && removed !== confirmed) return setConfirmRemove(removed);
+      await keepNow(doc); // 실행 취소 기록이 사라진 뒤에도 갱신하기 전으로 돌아갈 수 있게 한다 (DESIGN 43.2)
+      // 계획하는 동안 사람이 보드를 고쳤으면 그 고침을 덮지 않는다
+      if (hashElementsVersion(board.getSceneElements()) !== before) return setNote({ ok: false, text: "계산하는 동안 보드가 바뀌었습니다. 다시 눌러 주세요." });
       // 한 번에 넣어 실행 취소 한 번에 갱신 전체가 되돌아간다. 저장은 자동 저장이 한다
       board.updateScene({ elements: plan.elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
       const placed = added > 0 ? " 새 요소는 보드 아래에 놓았습니다(그룹 바탕 크기는 다시 맞추지 않습니다)." : "";

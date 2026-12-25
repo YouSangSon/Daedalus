@@ -37,8 +37,9 @@ export type Change = (
 ) & {
   unsupported?: string;
   becauseOf?: string; // 지워지는 컬럼·표 때문에 지우는 제약이면 그 대상(schema.table 또는 schema.table.column)
-  // NULL 허용만 바뀌는 컬럼에 걸린 키·CHECK를 지우고 다시 만드는 변경. SQL Server는 그런 컬럼을 ALTER COLUMN 하지 못해 이 변경이 필요하고, 다른 방언은 쓰지 않는다
-  forAlterColumn?: true;
+  // 그 자체로는 바뀐 것이 아닌 제약 지우기. 이것이 다른 문을 막는 방언에서만 쓴다(sql/plan.ts)
+  optional?: true;
+  again?: Change; // 지우고 다시 만드는 쌍의 만드는 쪽. 둘은 함께 실행하거나 함께 주석으로 둔다
 };
 
 export interface RenameHint {
@@ -48,12 +49,18 @@ export interface RenameHint {
   to: string;
 }
 
-export const typeOf = (c: ColumnSnap) => `${c.typeSchema ?? ""}.${c.type}`.toLowerCase().replace(/\s+/g, " ").trim();
+/** 타입의 비교값. enum 이름은 따옴표로 감싸 만들어 대소문자가 다르면 다른 타입이다 */
+export const typeOf = (c: ColumnSnap) => {
+  const type = `${c.typeSchema ?? ""}.${c.type}`;
+  return c.enum ? type : type.toLowerCase().replace(/\s+/g, " ").trim();
+};
 const enumKey = (e: EnumSnap) => `${e.schema}.${e.name}`;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const indexId = (i: IndexSnap) => i.name ?? `${i.unique}|${i.type ?? ""}|${i.columns.map((c) => `${c.expression ? "(" + c.value + ")" : c.value}${c.desc ? " desc" : ""}`).join(",")}`;
-const fkId = (f: ForeignKeySnap) => f.name ?? `${tableKey(f.table)}(${f.columns})>${tableKey(f.refTable)}(${f.refColumns})`;
-const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+// PostgreSQL의 제약 이름은 표 안에서만 유일하다. 이름만으로 맞추면 다른 표의 같은 이름 외래키가 사라진다
+const fkId = (f: ForeignKeySnap) => `${tableKey(f.table)}${f.name === undefined ? `(${f.columns})>${tableKey(f.refTable)}(${f.refColumns})` : `.${f.name}`}`;
+export const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+export const startsWith = (columns: string[], prefix: string[]) => prefix.every((c, i) => columns[i] === c);
 
 /**
  * 식이 그 컬럼 이름을 쓰는지. 따옴표로 감싼 이름("", ``, [])이나, 따옴표를 벗긴 단어로 본다.
@@ -68,6 +75,9 @@ export function mentions(expression: string, column: string) {
     .split(/[^\p{L}\p{N}_$]+/u)
     .includes(c);
 }
+
+/** 인덱스가 그 컬럼을 쓰는지. 식 인덱스는 식에 쓴 컬럼으로 본다 */
+export const indexUses = (i: IndexSnap, column: string) => i.columns.some((c) => (c.expression ? mentions(c.value, column) : c.value === column));
 
 function byKey<T>(items: T[], key: (t: T) => string) {
   return new Map(items.map((t) => [key(t), t]));
@@ -97,9 +107,10 @@ export function diffSchemas(before: SchemaSnap, after: SchemaSnap): { changes: C
   const droppedTables = new Set([...tablesBefore.keys()].filter((k) => !tablesAfter.has(k)));
   const createdTables = [...tablesAfter.keys()].filter((k) => !tablesBefore.has(k));
   const droppedColumns = new Map<string, Set<string>>(); // 표 → 지워지는 컬럼
-  const typeChanged = new Map<string, Set<string>>(); // 표 → 타입이 바뀌는 컬럼
-  const nullChangedBy = new Map<string, Set<string>>(); // 표 → 타입은 그대로이고 NULL 허용만 바뀌는 컬럼
-  const removedKeys: { table: TableId; columns: string[]; becauseOf?: string; forAlterColumn?: true }[] = []; // 지우는 기본키·유니크. 이것을 참조하는 외래키도 다시 만든다
+  const altered = new Map<string, Set<string>>(); // 표 → 타입이나 NULL 허용이 바뀌는 컬럼
+  const removedKeys: { table: TableId; columns: string[]; kept: string[][] }[] = []; // 지우는 기본키·인덱스와, 그 표에 남는 것
+  /** 지우기를 넣고, 다시 만드는 쌍이면 만들기도 넣는다 */
+  const push = (drop: Change, again?: Change) => changes.push(...(again ? [{ ...drop, again }, again] : [drop]));
 
   for (const k of createdTables) changes.push({ op: "createTable", table: tablesAfter.get(k)! });
 
@@ -112,21 +123,19 @@ export function diffSchemas(before: SchemaSnap, after: SchemaSnap): { changes: C
     const added = t.columns.filter((c) => !oldCols.has(c.name));
     const dropped = old.columns.filter((c) => !newCols.has(c.name));
     droppedColumns.set(k, new Set(dropped.map((c) => c.name)));
-    const changedTypes = new Set<string>();
-    typeChanged.set(k, changedTypes);
-    const nullChanged = new Set<string>();
-    nullChangedBy.set(k, nullChanged);
-    const becauseOfColumn = (columns: string[]) => {
-      const gone = columns.find((c) => droppedColumns.get(k)!.has(c));
-      return gone === undefined ? undefined : `${k}.${gone}`;
+    const touched = new Set<string>();
+    altered.set(k, touched);
+    /** 지워지는 컬럼 가운데 이것이 쓰는 컬럼이 있으면 그 표시 */
+    const because = (uses: (column: string) => boolean) => {
+      const gone = [...droppedColumns.get(k)!].find(uses);
+      return gone === undefined ? {} : { becauseOf: `${k}.${gone}` };
     };
 
     for (const c of added) changes.push({ op: "addColumn", table: id, column: c });
     for (const c of t.columns) {
       const from = oldCols.get(c.name);
       if (!from || same(from, c)) continue;
-      if (typeOf(from) !== typeOf(c)) changedTypes.add(c.name);
-      else if (from.notNull !== c.notNull) nullChanged.add(c.name);
+      if (typeOf(from) !== typeOf(c) || from.notNull !== c.notNull) touched.add(c.name);
       changes.push({ op: "alterColumn", table: id, from, to: c });
     }
     for (const c of dropped) changes.push({ op: "dropColumn", table: id, column: c });
@@ -138,56 +147,41 @@ export function diffSchemas(before: SchemaSnap, after: SchemaSnap): { changes: C
       if (goneSameType.length === 1 && addedSameType.length === 1) renames.push({ kind: "column", table: id, from: goneSameType[0].name, to: c.name });
     }
 
-    // 기본키. 타입이 바뀌는 컬럼에 걸려 있으면 지우고 다시 만든다
-    const pkRebuild = old.primaryKey && t.primaryKey && same(old.primaryKey, t.primaryKey) && old.primaryKey.some((c) => changedTypes.has(c));
-    if (old.primaryKey && (!same(old.primaryKey, t.primaryKey) || pkRebuild)) {
-      // 지워지는 컬럼 때문에 바뀌는 기본키는 새 기본키도 같은 주석에 둔다. 주석을 풀지 않으면 옛 기본키가 남아 새 것을 더할 수 없다
-      const held = becauseOfColumn(old.primaryKey);
-      changes.push({ op: "dropPrimaryKey", table: id, columns: old.primaryKey, ...(held && { becauseOf: held }) });
-      removedKeys.push({ table: id, columns: old.primaryKey, becauseOf: held });
-      if (t.primaryKey) changes.push({ op: "addPrimaryKey", table: id, columns: t.primaryKey, ...(held && { becauseOf: held }) });
-    } else if (!old.primaryKey && t.primaryKey) changes.push({ op: "addPrimaryKey", table: id, columns: t.primaryKey });
-
-    // 인덱스·유니크
+    const pk = old.primaryKey;
+    const pkKept = !!pk && same(pk, t.primaryKey);
     const oldIdx = byKey(old.indexes, indexId);
     const newIdx = byKey(t.indexes, indexId);
-    const columnsOf = (i: IndexSnap) => i.columns.filter((c) => !c.expression).map((c) => c.value);
-    // 식 인덱스는 식에 쓴 컬럼으로 본다
-    const goneFromIndex = (i: IndexSnap) => {
-      const gone = [...droppedColumns.get(k)!].find((col) => i.columns.some((c) => (c.expression ? mentions(c.value, col) : c.value === col)));
-      return gone === undefined ? undefined : `${k}.${gone}`;
-    };
+    const keyColumns = (i: IndexSnap) => i.columns.map((c) => c.value);
+    const kept = [...(pkKept ? [pk] : []), ...[...oldIdx].filter(([ik, i]) => same(newIdx.get(ik), i)).map(([, i]) => keyColumns(i))];
+
+    // 기본키. 지워지는 컬럼 때문에 바뀌면 새 기본키도 그 컬럼의 주석에 둔다. 주석을 풀지 않으면 옛 기본키가 남아 새 것을 더할 수 없다
+    const addPk: Change | undefined = t.primaryKey && { op: "addPrimaryKey", table: id, columns: t.primaryKey };
+    if (!pk) changes.push(...(addPk ? [addPk] : []));
+    else if (!pkKept || pk.some((c) => touched.has(c))) {
+      removedKeys.push({ table: id, columns: pk, kept });
+      push({ op: "dropPrimaryKey", table: id, columns: pk, ...(pkKept ? { optional: true } : because((c) => pk.includes(c))) }, addPk);
+    }
+
+    // 인덱스·유니크. 같은 이름으로 다시 정의해도, 옛 정의가 지워지는 컬럼을 쓰면 새 정의까지 그 컬럼의 주석에 둔다. 옛 것이 남으면 같은 이름을 더할 수 없다
     for (const [ik, i] of oldIdx) {
       const next = newIdx.get(ik);
-      const unchanged = next && same(next, i);
-      const rebuild = unchanged && columnsOf(i).some((c) => changedTypes.has(c));
-      const forAlter = unchanged && !rebuild && columnsOf(i).some((c) => nullChanged.has(c));
-      if (unchanged && !rebuild && !forAlter) continue;
-      // 같은 이름으로 다시 정의해도, 옛 정의가 지워지는 컬럼을 쓰면 새 정의까지 그 컬럼의 주석에 둔다. 옛 것이 남으면 같은 이름을 더할 수 없다
-      const becauseOf = goneFromIndex(i);
-      const mark = forAlter ? { forAlterColumn: true as const } : {};
-      changes.push({ op: "dropIndex", table: id, index: i, ...(becauseOf && { becauseOf }), ...mark });
-      if (i.unique) removedKeys.push({ table: id, columns: columnsOf(i), becauseOf, ...mark });
-      if (next) changes.push({ op: "addIndex", table: id, index: next, ...(becauseOf && { becauseOf }), ...mark });
+      const optional = same(next, i);
+      if (optional && ![...touched].some((c) => indexUses(i, c))) continue;
+      removedKeys.push({ table: id, columns: keyColumns(i), kept });
+      push({ op: "dropIndex", table: id, index: i, ...(optional ? { optional } : because((c) => indexUses(i, c))) }, next && { op: "addIndex", table: id, index: next });
     }
     for (const [ik, i] of newIdx) if (!oldIdx.has(ik)) changes.push({ op: "addIndex", table: id, index: i });
 
-    // 이름 있는 CHECK는 이름으로 맞춘다. 타입이 바뀌는 컬럼이 있으면 모두 다시 만든다(SQL Server는 CHECK가 걸린 컬럼의 타입을 못 바꾼다)
-    const rebuildChecks = changedTypes.size > 0;
+    // 이름 있는 CHECK는 이름으로 맞춘다
     const named = (cs: CheckSnap[]) => byKey(cs.filter((c) => c.name), (c) => c.name!);
     const oldNamed = named(old.checks);
     const newNamed = named(t.checks);
-    const mentionsNullChanged = (expression: string) => [...nullChanged].some((col) => mentions(expression, col));
+    const mentionsTouched = (expression: string) => [...touched].some((col) => mentions(expression, col));
     for (const [n, c] of oldNamed) {
       const next = newNamed.get(n);
-      const unchanged = next && next.expression === c.expression && !rebuildChecks;
-      const forAlter = unchanged && mentionsNullChanged(c.expression);
-      if (unchanged && !forAlter) continue;
-      const gone = [...droppedColumns.get(k)!].find((col) => mentions(c.expression, col));
-      const held = gone !== undefined && { becauseOf: `${k}.${gone}` };
-      const mark = forAlter ? { forAlterColumn: true as const } : {};
-      changes.push({ op: "dropCheck", table: id, check: c, ...held, ...mark });
-      if (next) changes.push({ op: "addCheck", table: id, check: next, ...held, ...mark });
+      const optional = next?.expression === c.expression;
+      if (optional && !mentionsTouched(c.expression)) continue;
+      push({ op: "dropCheck", table: id, check: c, ...(optional ? { optional } : because((col) => mentions(c.expression, col))) }, next && { op: "addCheck", table: id, check: next });
     }
     for (const [n, c] of newNamed) if (!oldNamed.has(n)) changes.push({ op: "addCheck", table: id, check: c });
 
@@ -197,12 +191,10 @@ export function diffSchemas(before: SchemaSnap, after: SchemaSnap): { changes: C
     const enumsFrom = enumChecks(old, shared);
     const enumsTo = enumChecks(t, shared);
     const exprs = (cs: CheckSnap[]) => cs.map((c) => c.expression).sort();
-    const groupChanged = !same(exprs(fromUnnamed), exprs(toUnnamed)) || !same(enumsFrom, enumsTo) || (rebuildChecks && (fromUnnamed.length > 0 || enumsFrom.length > 0));
-    const groupForAlter = !groupChanged && (fromUnnamed.some((c) => mentionsNullChanged(c.expression)) || enumsFrom.some((e) => nullChanged.has(e.column)));
-    if (groupChanged || groupForAlter) {
+    const groupKept = same(exprs(fromUnnamed), exprs(toUnnamed)) && same(enumsFrom, enumsTo);
+    if (!groupKept || fromUnnamed.some((c) => mentionsTouched(c.expression)) || enumsFrom.some((e) => touched.has(e.column))) {
       // shortcut: 지워지는 컬럼을 쓰던 CHECK가 묶음에서 빠지면 묶음 전체를 그 컬럼의 주석에 둔다. 같은 표에서 함께 더한 CHECK도 주석을 풀어야 들어간다
       const removed = fromUnnamed.filter((c) => !toUnnamed.some((n) => n.expression === c.expression));
-      const gone = [...droppedColumns.get(k)!].find((col) => removed.some((c) => mentions(c.expression, col)));
       const enumGone = old.columns.find((c) => c.enum && droppedColumns.get(k)!.has(c.name));
       changes.push({
         op: "replaceUnnamedChecks",
@@ -212,16 +204,23 @@ export function diffSchemas(before: SchemaSnap, after: SchemaSnap): { changes: C
         keep: [...oldNamed.keys()],
         enumsFrom,
         enumsTo,
-        ...(gone !== undefined && { becauseOf: `${k}.${gone}` }),
+        ...(groupKept ? { optional: true } : because((col) => removed.some((c) => mentions(c.expression, col)))),
         ...(enumGone && { enumGone: `${k}.${enumGone.name}` }),
-        ...(groupForAlter && { forAlterColumn: true as const }),
       });
     }
 
     if ((old.note ?? "") !== (t.note ?? "")) changes.push({ op: "setTableComment", table: id, from: old.note, to: t.note });
   }
 
-  for (const k of droppedTables) changes.push({ op: "dropTable", table: tablesBefore.get(k)! });
+  const named = new Set(after.tables.flatMap((t) => [...t.indexes, ...t.checks].map((x) => `${t.id.schema}.${x.name}`)));
+  for (const k of droppedTables) {
+    const t = tablesBefore.get(k)!;
+    changes.push({ op: "dropTable", table: t });
+    // 표를 지우면 인덱스·CHECK도 사라지지만, 그 이름을 다른 표가 쓰면 먼저 지워야 할 수 있다
+    const reused = (x: { name?: string }) => x.name !== undefined && named.has(`${t.id.schema}.${x.name}`);
+    for (const index of t.indexes.filter(reused)) changes.push({ op: "dropIndex", table: t.id, index, optional: true, becauseOf: k });
+    for (const check of t.checks.filter(reused)) changes.push({ op: "dropCheck", table: t.id, check, optional: true, becauseOf: k });
+  }
   // enum은 그것을 쓰는 컬럼·표를 지운 뒤에 지운다(같은 7단계 안에서는 이 순서를 따른다)
   for (const [k, e] of enumsBefore) if (!enumsAfter.has(k)) changes.push({ op: "dropEnum", enum: e });
   // 표 RENAME 후보: 컬럼 이름과 타입이 모두 같은 사라진 표와 생긴 표
@@ -233,37 +232,29 @@ export function diffSchemas(before: SchemaSnap, after: SchemaSnap): { changes: C
     if (gone.length === 1 && born.length === 1 && gone[0].id.schema === t.id.schema) renames.push({ kind: "table", table: gone[0].id, from: gone[0].id.name, to: t.id.name });
   }
 
-  // 외래키. 바뀐 것, 타입이 바뀌는 컬럼에 걸린 것, 지우는 기본키·유니크를 참조하는 것은 지우고 다시 만든다
+  // 외래키. 바뀐 것은 지우고 다시 만든다. 고치는 컬럼에 걸렸거나, 지우는 키를 참조하거나, 지우는 인덱스에 기대는 것은 방언에 따라 다시 만든다
   const fksBefore = byKey(before.foreignKeys, fkId);
   const fksAfter = byKey(after.foreignKeys, fkId);
-  const touchesChangedType = (t: TableId, cols: string[]) => cols.some((c) => typeChanged.get(tableKey(t))?.has(c));
-  const refsRemovedKey = (f: ForeignKeySnap, forAlter: boolean) =>
-    removedKeys.some((r) => !!r.forAlterColumn === forAlter && tableKey(r.table) === tableKey(f.refTable) && sameSet(r.columns, f.refColumns));
+  const isAltered = (t: TableId, cols: string[]) => cols.some((c) => altered.get(tableKey(t))?.has(c));
+  const leansOnRemoved = (f: ForeignKeySnap) =>
+    removedKeys.some(
+      (r) =>
+        (tableKey(r.table) === tableKey(f.refTable) && sameSet(r.columns, f.refColumns)) ||
+        (tableKey(r.table) === tableKey(f.table) && startsWith(r.columns, f.columns) && !r.kept.some((cols) => startsWith(cols, f.columns))),
+    );
   for (const [fk, f] of fksBefore) {
     const next = fksAfter.get(fk);
-    const unchanged = next && same(next, f);
-    const rebuild = unchanged && (touchesChangedType(f.table, f.columns) || touchesChangedType(f.refTable, f.refColumns) || refsRemovedKey(f, false));
-    const forAlter = unchanged && !rebuild && (f.columns.some((c) => nullChangedBy.get(tableKey(f.table))?.has(c)) || refsRemovedKey(f, true));
-    if (forAlter) {
-      changes.push({ op: "dropForeignKey", fk: f, forAlterColumn: true }, { op: "addForeignKey", fk: next, forAlterColumn: true });
+    if (next) {
+      const optional = same(next, f);
+      if (optional && !isAltered(f.table, f.columns) && !isAltered(f.refTable, f.refColumns) && !leansOnRemoved(f)) continue;
+      push({ op: "dropForeignKey", fk: f, ...(optional && { optional }) }, { op: "addForeignKey", fk: next });
       continue;
     }
-    if (unchanged && !rebuild) continue;
-    let becauseOf: string | undefined;
-    if (!next) {
-      const t = tableKey(f.table);
-      const r = tableKey(f.refTable);
-      const goneColumn = (table: string, cols: string[]) => cols.find((c) => droppedColumns.get(table)?.has(c));
-      becauseOf = droppedTables.has(t) ? t : droppedTables.has(r) ? r : undefined;
-      const c1 = goneColumn(t, f.columns);
-      const c2 = goneColumn(r, f.refColumns);
-      becauseOf ??= c1 !== undefined ? `${t}.${c1}` : c2 !== undefined ? `${r}.${c2}` : undefined;
-    } else {
-      // 다시 만드는 외래키가 참조하는 키를 지워지는 컬럼 때문에 지우면, 이 외래키도 그 주석에 둔다
-      becauseOf = removedKeys.find((r) => r.becauseOf && tableKey(r.table) === tableKey(f.refTable) && sameSet(r.columns, f.refColumns))?.becauseOf;
-    }
-    changes.push({ op: "dropForeignKey", fk: f, ...(becauseOf && { becauseOf }) });
-    if (next) changes.push({ op: "addForeignKey", fk: next, ...(becauseOf && { becauseOf }) });
+    const t = tableKey(f.table);
+    const r = tableKey(f.refTable);
+    const goneColumn = (table: string, cols: string[]) => cols.filter((c) => droppedColumns.get(table)?.has(c)).map((c) => `${table}.${c}`)[0];
+    const becauseOf = [t, r].find((x) => droppedTables.has(x)) ?? goneColumn(t, f.columns) ?? goneColumn(r, f.refColumns);
+    push({ op: "dropForeignKey", fk: f, ...(becauseOf !== undefined && { becauseOf }) });
   }
   for (const [fk, f] of fksAfter) if (!fksBefore.has(fk)) changes.push({ op: "addForeignKey", fk: f });
 

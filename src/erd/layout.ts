@@ -27,6 +27,7 @@ const isRect = (v: unknown): v is Rect => isXY(v) && isNum((v as Rect).width) &&
 const pick = <T>(obj: unknown, ok: (v: unknown) => v is T) =>
   Object.fromEntries(Object.entries((typeof obj === "object" && obj) || {}).filter(([, v]) => ok(v))) as Record<string, T>;
 
+export const layoutPathOf = (path: string) => `${path}.layout.json`;
 export const EMPTY_LAYOUT: LayoutFile = { tables: {}, notes: {} };
 
 /** 맵에서 자기 속성만 읽는다. 메모 키는 DBML 이름 그대로라 `constructor` 같은 이름이 Object의 속성으로 읽히면 안 된다. */

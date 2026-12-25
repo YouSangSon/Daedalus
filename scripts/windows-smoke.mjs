@@ -1,6 +1,6 @@
 // 켜진 Windows 앱의 화면에 붙어 평면도에 시험 문서가 보이는지 확인하고 smoke.png를 남긴다(windows.yml이 부른다).
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 async function until(what, get) {
@@ -11,23 +11,28 @@ async function until(what, get) {
   }
   throw new Error(`60초 안에 되지 않음: ${what}`);
 }
-const page = await until("앱 화면 열기", async () => (await (await fetch("http://127.0.0.1:9222/json")).json()).find((t) => t.type === "page"));
-const socket = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((done, fail) => ((socket.onopen = done), (socket.onerror = fail)));
-let id = 0;
-const call = (method, params = {}) =>
-  new Promise((done) => {
-    const mine = ++id;
-    const on = ({ data }) => {
-      const message = JSON.parse(data);
-      if (message.id !== mine) return;
-      socket.removeEventListener("message", on);
-      done(message.result);
-    };
-    socket.addEventListener("message", on);
-    socket.send(JSON.stringify({ id: mine, method, params }));
-  });
-const evaluate = async (expression) => (await call("Runtime.evaluate", { expression, awaitPromise: true })).result.value;
+/** 화면 하나에 붙는다. 출처가 다른 iframe은 따로 붙어야 하는 화면이다 */
+async function connect(what, match) {
+  const { url, webSocketDebuggerUrl } = await until(what, async () => (await (await fetch("http://127.0.0.1:9222/json")).json()).find(match));
+  const socket = new WebSocket(webSocketDebuggerUrl);
+  await new Promise((done, fail) => ((socket.onopen = done), (socket.onerror = fail)));
+  let id = 0;
+  const call = (method, params = {}) =>
+    new Promise((done) => {
+      const mine = ++id;
+      const on = ({ data }) => {
+        const message = JSON.parse(data);
+        if (message.id !== mine) return;
+        socket.removeEventListener("message", on);
+        done(message.result);
+      };
+      socket.addEventListener("message", on);
+      socket.send(JSON.stringify({ id: mine, method, params }));
+    });
+  const evaluate = async (expression) => (await call("Runtime.evaluate", { expression, awaitPromise: true })).result.value;
+  return { url, call, evaluate };
+}
+const { url, call, evaluate } = await connect("앱 화면 열기", (t) => t.type === "page");
 try {
   await until("평면도에 shop.dbml", () => evaluate(`[...document.querySelectorAll(".card")].some((c) => c.innerText.includes("shop.dbml"))`));
   await evaluate(`[...document.querySelectorAll(".card")].find((c) => c.innerText.includes("shop.dbml")).click()`);
@@ -37,7 +42,7 @@ try {
   console.log("새 버전 확인 응답:", status);
   if (typeof status !== "number") throw new Error("새 버전 확인이 막혔습니다");
 } finally {
-  console.log(page.url, "\n", await evaluate("document.body.innerText"));
+  console.log(url, "\n", await evaluate("document.body.innerText"));
   writeFileSync("smoke.png", Buffer.from((await call("Page.captureScreenshot")).data, "base64"));
 }
 // 앱에서 고른 밝기가 WebView2까지 가는지. 아래에서 밝기를 흉내 내기 전에 본다
@@ -75,6 +80,37 @@ await evaluate(`[...document.querySelectorAll(".tab-panel:not([hidden]) button")
 await until("마이그레이션 SQL", () => evaluate(`/CREATE TABLE/.test(document.querySelector(".migration-sql")?.textContent)`));
 await evaluate(`[...document.querySelectorAll(".migration .modal-actions button")].at(-1).click()`);
 console.log("SQL Worker 확인");
+
+// draw.io 창 안의 스크립트가 앱 명령에 닿지 못하는지. WebView2는 앱의 시작 스크립트를 그 창에도 넣으므로 실제로 불러 본다(DESIGN 43)
+const workspace = process.env.SMOKE_WORKSPACE;
+const flow = `${workspace}/flow.drawio`;
+const boxes = () => (readFileSync(flow, "utf8").match(/vertex="1"/g) ?? []).length;
+writeFileSync(flow, `<mxfile><diagram id="a" name="a"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="가" vertex="1" parent="1"><mxGeometry width="80" height="40" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile>`);
+await call("Page.reload"); // 새 파일을 목록에 넣는다
+await until("flow.drawio 열기", () => evaluate(`(() => { const row = document.querySelector('[data-key="flow.drawio"]'); row?.click(); return !!row; })()`));
+const drawio = await connect("draw.io 창", (t) => t.type === "iframe" && t.url.includes("/drawio/index.html"));
+await until("draw.io에 도형", () => drawio.evaluate(`document.querySelector(".geDiagramContainer")?.textContent.includes("가")`));
+const attack = (path) => `(async () => {
+  const reached = [];
+  for (const [from, app] of [["안", () => window.__TAURI_INTERNALS__], ["바깥", () => window.parent.__TAURI_INTERNALS__]]) {
+    for (const [command, args] of [["list_docs", { maxDepth: 1 }], ["save_doc", { path: "${path}", text: "x", baseVersion: null }]]) {
+      const answer = Promise.resolve().then(() => app().invoke(command, args));
+      const late = new Promise((_, fail) => setTimeout(fail, 5000));
+      await Promise.race([answer, late]).then(() => reached.push(from + " " + command), () => {});
+    }
+  }
+  return reached.join(", ");
+})()`;
+// 같은 호출이 앱 화면에서는 되어야 아래의 실패가 뜻이 있다
+if (!(await evaluate(attack("control.dbml"))) || !existsSync(`${workspace}/control.dbml`)) throw new Error("앱 화면에서도 명령을 부르지 못했습니다. 시험을 고치세요");
+rmSync(`${workspace}/control.dbml`);
+const reached = await drawio.evaluate(attack("pwned.dbml"));
+// 답은 바깥 창으로만 갈 수 있어 파일이 생겼는지도 본다
+if (reached || existsSync(`${workspace}/pwned.dbml`)) throw new Error(`draw.io 창에서 앱 명령이 불렸습니다: ${reached}`);
+// 떼어 놓은 창에서 고친 것이 저장되는지. D는 네모를 넣는 키다
+for (const type of ["keyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key: "d", code: "KeyD", windowsVirtualKeyCode: 68 });
+await until("draw.io에서 고친 것 저장", async () => boxes() === 2);
+console.log("draw.io 확인:", drawio.url.split("?")[0]);
 
 await pick("의견 보내기");
 await until("브라우저에 의견 양식", async () =>

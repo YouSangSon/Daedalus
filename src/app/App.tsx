@@ -7,11 +7,14 @@ import { api, type DocKind, type Workspace } from "../api";
 import { boardText } from "../board/boardFile";
 import { relinkBoards } from "../board/syncBoard";
 import type { SqlSource } from "../erd/exportErd";
+import { layoutPathOf } from "../erd/layout";
 import { runSql } from "../erd/sqlClient";
 import { DocumentPane } from "./DocumentPane";
+import { TabActions } from "./DocStatus";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { FloorPlan } from "./FloorPlan";
 import { Icon } from "./icons";
+import { Modal } from "./Modal";
 import { KIND_LABEL, KINDS, type NewItem } from "./NewItemForm";
 import { byRecency, renameRecent, touch, useRecentDocs } from "./recentDocs";
 import { onCommand, tabFor } from "./shortcuts";
@@ -21,7 +24,7 @@ import { addDoc, addFolder, docList, moveItem, removeItem, type Edit } from "./d
 import { affectedTabs, kindOf, splitExt } from "./fileOps";
 import { getVersion } from "@tauri-apps/api/app";
 import { newerVersion } from "./update";
-import { checkAllDocs, flushAll, flushTab, freezeTabs, isTabStopped, isTabUnsaved, reloadTabs, thawTabs, unsavedTabs } from "./useDocument";
+import { checkAllDocs, flushAll, flushTab, freezeTabs, isTabDrafted, isTabStopped, isTabUnsaved, leaveToDisk, reloadTabs, shownWith, thawTabs, unsavedTabs, type DocController } from "./useDocument";
 
 const NEW_DOC: Record<DocKind, { ext: string; text: string }> = {
   erd: { ext: ".dbml", text: "" },
@@ -79,6 +82,7 @@ export default function App() {
   const relocating = useRef(false);
   const focusPanel = useRef(false); // 단축키로 탭을 옮기면 바로 쓸 수 있게 그 편집기에 초점을 준다
   const [notice, setNotice] = useState<string | null>(null);
+  const [stuck, setStuck] = useState<{ path: string; drafted: boolean }[] | null>(null); // 끄려는데 저장하지 못한 문서들
 
   const [update, setUpdate] = useState<string | null>(null); // 새 버전 번호
   const later = useRef<string | null>(null); // "나중에"를 누른 버전. 다시 확인할 때 또 띄우지 않는다
@@ -152,16 +156,21 @@ export default function App() {
     });
   }, [reopen, report]);
 
-  // 창 닫기 버튼과 직접 만든 Quit 메뉴 (8.3). 저장하지 못한 내용이 있으면 종료하지 않는다.
+  // 창 닫기 버튼과 직접 만든 Quit 메뉴 (8.3). 저장하지 못한 내용이 있으면 그래도 끌지 묻는다. 끊긴 드라이브 때문에 앱을 끄지 못하는 일이 없게 한다.
   useEffect(() => {
+    const mayQuit = async () => {
+      if (await saveAll()) return true;
+      setStuck(unsavedTabs().map((path) => ({ path, drafted: isTabDrafted(path) })));
+      return false;
+    };
     const closing = getCurrentWindow().onCloseRequested(async (event) => {
       await api.cancelQuit(); // 아래와 같다
-      if (!(await saveAll())) event.preventDefault();
+      if (!(await mayQuit())) event.preventDefault();
     });
     const quit = async () => {
       // 받자마자 응답해 5초 강제 종료를 끈다. 강제 종료는 프런트엔드가 응답하지 못할 때만 돈다(오래 걸리는 저장을 끊지 않게).
       await api.cancelQuit();
-      if (await saveAll()) await api.quit();
+      if (await mayQuit()) await api.quit();
     };
     const quitting = listen("flush-and-quit", quit);
     // Windows에서는 화면에 초점이 있으면 메뉴의 Ctrl+Q가 듣지 않아 화면도 듣는다
@@ -234,8 +243,8 @@ export default function App() {
     return true;
   }
 
-  /** 새 문서를 만들어 연다. 있는 파일은 덮어쓰지 않는다. numbered면 "이름 2", "이름 3"…으로 비어 있는 이름을 찾는다. */
-  async function createDoc(kind: DocKind, name: string, text = NEW_DOC[kind].text, numbered = false) {
+  /** 새 문서를 만들어 연다. 있는 파일은 덮어쓰지 않는다. numbered면 "이름 2", "이름 3"…으로 비어 있는 이름을 찾는다. layout: ERD의 위치 파일 */
+  async function createDoc(kind: DocKind, name: string, text = NEW_DOC[kind].text, numbered = false, layout: string | null = null) {
     let path = "";
     for (let n = 1; ; n++) {
       path = (n === 1 ? name : `${name} ${n}`) + NEW_DOC[kind].ext;
@@ -259,6 +268,8 @@ export default function App() {
       }
     }
     setNotice(null);
+    // 남아 있던 위치 파일은 덮지 않는다. 위치를 잃어도 새로 배치하면 되므로 문서는 연다
+    if (layout !== null) await api.saveDoc(layoutPathOf(path), layout, null).catch(report);
     docList.edit(addDoc(path, kind)); // 폴더를 다 훑기를 기다리지 않고 연다 (DESIGN 31.1)
     openDoc(path);
     return true;
@@ -358,9 +369,32 @@ export default function App() {
     setNotice("되돌렸습니다. 되돌리기 전 내용도 이전 버전에 남아 있습니다.");
   }
 
+  const createCopy = (path: string, text: string, layout: string | null) => createDoc(kindOf(path), `${splitExt(path)[0]} 사본`, text, true, layout);
+
   async function copyVersion(path: string, at: number) {
     try {
-      await createDoc(kindOf(path), `${splitExt(path)[0]} 사본`, await api.readVersion(path, at), true);
+      const layout = kindOf(path) === "erd" ? await api.readVersion(layoutPathOf(path), at).catch(() => null) : null; // 그때는 위치 파일이 없었을 수 있다
+      await createCopy(path, await api.readVersion(path, at), layout);
+    } catch (e) {
+      report(e);
+    }
+  }
+
+  /** 저장하지 못하는 문서의 지금 내용을 사본으로 만들어 열고, 원래 탭에는 디스크 내용을 보여 준다. */
+  async function saveAside(doc: DocController) {
+    try {
+      await doc.flush(); // 쓰던 글자까지 넣는다
+      const shown = shownWith(doc);
+      if (shown && (await createCopy(shown.path, shown.text, shown.layout))) await leaveToDisk(doc);
+    } catch (e) {
+      report(e);
+    }
+  }
+
+  async function clearVersions() {
+    try {
+      await api.clearVersions();
+      setNotice("모든 작업 폴더의 이전 버전을 지웠습니다. 문서는 그대로입니다.");
     } catch (e) {
       report(e);
     }
@@ -488,6 +522,8 @@ export default function App() {
     );
   }
 
+  const tabActions = { saveAside: (doc: DocController) => void saveAside(doc), close: (doc: DocController) => void closeTab(doc.path.replace(/\.layout\.json$/, "")) };
+
   return (
     <div className={sidebar ? "layout" : "layout wide"}>
       <Sidebar
@@ -517,6 +553,7 @@ export default function App() {
         onTrash={trashItem}
         onCopyVersion={(path, at) => void copyVersion(path, at)}
         onRestoreVersion={(path, at) => void restoreVersion(path, at)}
+        onClearVersions={() => void clearVersions()}
         onFolderContents={(path) => api.folderContents(path).catch((e) => (report(e), null))}
       />
       <main className="main">
@@ -534,7 +571,9 @@ export default function App() {
         {tabs.filter((path) => !dormant.current.has(path)).map((path) => (
           <section key={path} className="tab-panel" hidden={path !== shown}>
             <ErrorBoundary what="이 문서를" retry="문서 다시 열기">
-              <DocumentPane path={path} active={path === shown} onCreateBoard={(name, text) => createDoc("board", name, text, true)} />
+              <TabActions value={tabActions}>
+                <DocumentPane path={path} active={path === shown} onCreateBoard={(name, text) => createDoc("board", name, text, true)} />
+              </TabActions>
             </ErrorBoundary>
           </section>
         ))}
@@ -559,6 +598,36 @@ export default function App() {
           />
         )}
       </main>
+      {stuck && <QuitDialog docs={stuck} onClose={() => setStuck(null)} />}
     </div>
+  );
+}
+
+/** 저장하지 못한 문서가 있는데 끄려 할 때. 복구본에 남긴 내용은 다음에 켤 때 openDrafts가 연다. */
+function QuitDialog({ docs, onClose }: { docs: { path: string; drafted: boolean }[]; onClose(): void }) {
+  const lost = docs.length === 0 || docs.some((doc) => !doc.drafted);
+  return (
+    <Modal role="alertdialog" labelledBy="quit-title" onClose={onClose}>
+      <h2 id="quit-title">저장하지 못한 내용이 있습니다</h2>
+      {docs.map(({ path, drafted }) => (
+        <p key={path} className="modal-path">
+          {path}
+          {!drafted && " (복구본 없음)"}
+        </p>
+      ))}
+      <p>
+        {lost
+          ? "복구본도 남기지 못해, 지금 끄면 그 내용은 사라집니다. 문서의 배너에서 먼저 정리해 주세요."
+          : "내용은 복구본에 남겨 두었습니다. 지금 끄면 다음에 켤 때 다시 보여 드립니다."}
+      </p>
+      <div className="modal-actions">
+        <button autoFocus onClick={onClose}>
+          취소
+        </button>
+        <button className={lost ? "danger" : undefined} onClick={() => void api.quit()}>
+          저장하지 않고 끄기
+        </button>
+      </div>
+    </Modal>
   );
 }

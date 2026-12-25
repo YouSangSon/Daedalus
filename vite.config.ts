@@ -1,5 +1,7 @@
-import { defineConfig, type Plugin } from "vite";
+import { build, defineConfig, type Plugin, type PreviewServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
+// @ts-expect-error type error without @types/node package
+import { readFileSync } from "node:fs";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
@@ -26,9 +28,45 @@ const workersStayOffEntry: Plugin = {
   },
 };
 
+// draw.io의 첫 화면에 앱의 스크립트(src/drawio/frame.ts)를 끼운다. 그 창은 앱과 출처가 달라 앱이 바깥에서 넣을 수 없다(DESIGN 43).
+const drawioPage = () => {
+  const html: string = readFileSync("public/drawio/index.html", "utf8");
+  const first = '<script src="js/bootstrap.js"></script>';
+  if (!html.includes(first)) throw new Error("public/drawio/index.html에 스크립트를 끼울 자리가 없습니다. draw.io를 올렸다면 vite.config.ts의 drawioPage를 고치세요.");
+  return html.replace(first, `<script src="js/daedalus.js"></script> <!-- Daedalus가 끼웠다 -->\n\t${first}`);
+};
+/** 앱의 조각 파일을 불러오지 않게 따로, 파일 하나로 묶는다. */
+const drawioScript = async () => {
+  const [{ output }] = (await build({
+    configFile: false,
+    publicDir: false,
+    logLevel: "warn",
+    build: { write: false, lib: { entry: "src/drawio/frame.ts", formats: ["iife"], name: "daedalus" } },
+  })) as { output: { code: string }[] }[];
+  return output[0].code;
+};
+const drawioFrame: Plugin = {
+  name: "drawio-frame",
+  async generateBundle() {
+    this.emitFile({ type: "asset", fileName: "drawio/index.html", source: drawioPage() });
+    this.emitFile({ type: "asset", fileName: "drawio/js/daedalus.js", source: await drawioScript() });
+  },
+  // 개발 서버는 설치본의 drawio 프로토콜(src-tauri/src/lib.rs)이 하는 일을 대신한다
+  configureServer(server) {
+    allowDetached(server);
+    server.middlewares.use("/drawio/index.html", (_, res) => void res.setHeader("Content-Type", "text/html").end(drawioPage()));
+    server.middlewares.use("/drawio/js/daedalus.js", async (_, res) => void res.setHeader("Content-Type", "text/javascript").end(await drawioScript()));
+  },
+  configurePreviewServer: (server) => allowDetached(server),
+};
+// 떼어 놓은 창에서는 자기 파일도 남의 출처라 허락이 있어야 글과 글꼴을 읽는다
+function allowDetached(server: ViteDevServer | PreviewServer) {
+  server.middlewares.use("/drawio/", (_, res, next) => (res.setHeader("Access-Control-Allow-Origin", "*"), next()));
+}
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react(), workersStayOffEntry],
+  plugins: [react(), workersStayOffEntry, drawioFrame],
   // 파서 Worker가 코드 분할을 쓸 수 있게 ES 모듈로 만든다.
   worker: { format: "es" as const },
   build: {

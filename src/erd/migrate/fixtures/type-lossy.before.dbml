@@ -1,0 +1,6 @@
+Table payments {
+  id int [pk]
+  amount decimal(12,4)
+  price decimal(10,4) [default: 1.25]
+  rate float
+}

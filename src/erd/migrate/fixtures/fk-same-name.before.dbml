@@ -1,0 +1,21 @@
+Table users {
+  id int [pk]
+}
+
+Table orders {
+  id int [pk]
+  user_id int
+}
+
+Table invoices {
+  id int [pk]
+  user_id int
+}
+
+Table refunds {
+  id int [pk]
+  user_id int
+}
+
+Ref fk_user: orders.user_id > users.id
+Ref fk_user: invoices.user_id > users.id

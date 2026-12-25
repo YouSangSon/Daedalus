@@ -44,6 +44,7 @@ interface Props {
   onTrash(path: string, isFolder: boolean): Promise<boolean>;
   onCopyVersion(path: string, at: number): void;
   onRestoreVersion(path: string, at: number): void;
+  onClearVersions(): void;
   onFolderContents(path: string): Promise<FolderContents | null>;
 }
 
@@ -71,6 +72,7 @@ export function Sidebar(props: Props) {
   const workspaceButton = useRef<HTMLButtonElement>(null);
   const [showKeys, setShowKeys] = useState(false);
   const [showMcp, setShowMcp] = useState(false);
+  const [clearing, setClearing] = useState(false); // 모든 이전 버전을 지울지 묻는 중
   const [versionsOf, setVersionsOf] = useState<string | null>(null); // 이전 버전을 고르는 중인 문서
   const focusNext = useRef<string | null>(null); // 다시 그린 뒤 초점을 줄 줄
 
@@ -188,6 +190,11 @@ export function Sidebar(props: Props) {
   function cancelTrash() {
     focusNext.current = confirm?.path ?? null; // 방향키로 보던 줄로 돌아간다
     setConfirm(null);
+  }
+
+  function closeClearing() {
+    flushSync(() => setClearing(false));
+    workspaceButton.current?.focus();
   }
 
   function closeVersions() {
@@ -465,6 +472,10 @@ export function Sidebar(props: Props) {
                 <Icon name="paper" />
                 오픈소스 라이선스
               </button>
+              <button role="menuitem" onClick={() => (setTopMenu(null), setClearing(true))}>
+                <Icon name="close" />
+                이전 버전 모두 지우기
+              </button>
               <hr />
               <p className="menu-title">화면 밝기</p>
               {(Object.keys(THEMES) as Theme[]).map((theme) => (
@@ -547,6 +558,21 @@ export function Sidebar(props: Props) {
 
       {showKeys && <ShortcutsDialog onClose={() => (flushSync(() => setShowKeys(false)), workspaceButton.current?.focus())} />}
       {showMcp && <McpDialog onClose={() => (flushSync(() => setShowMcp(false)), workspaceButton.current?.focus())} />}
+
+      {clearing && (
+        <Modal role="alertdialog" labelledBy="clear-title" onClose={closeClearing}>
+          <h2 id="clear-title">이전 버전을 모두 지울까요?</h2>
+          <p>모든 작업 폴더에서 남긴 이전 버전을 지웁니다. 문서는 그대로입니다. 되돌릴 수 없습니다.</p>
+          <div className="modal-actions">
+            <button autoFocus onClick={closeClearing}>
+              취소
+            </button>
+            <button className="danger" onClick={() => (closeClearing(), props.onClearVersions())}>
+              모두 지우기
+            </button>
+          </div>
+        </Modal>
+      )}
 
       {versionsOf !== null && (
         <VersionsDialog
