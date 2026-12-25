@@ -102,7 +102,7 @@ export function NewItemForm({ item, folders, rootName, onCreate, onCreateFolder,
           </select>
         </label>
       )}
-      {importing && <p role="status">SQL을 읽는 중입니다. 데이터(INSERT)가 많으면 몇 분 걸립니다. 그동안 다른 문서를 편집해도 됩니다.</p>}
+      {importing && <p role="status">SQL을 읽는 중입니다. 데이터(INSERT)가 많으면 1MB에 몇 초씩 걸립니다. 그동안 다른 문서를 편집해도 됩니다.</p>}
       <div className="new-item-actions">
         <button type="button" onClick={() => onClose(true)}>
           취소

@@ -14,6 +14,7 @@ describe("폴더 트리", () => {
         { path: "shop/c.drawio", kind: "drawio" },
       ],
       folders: ["deep", "deep/x", "empty", "shop"],
+      skipped: [],
     });
     expect(outline(tree)).toEqual({
       "/": [{ deep: [{ x: ["deep/x/b.excalidraw"] }] }, { empty: [] }, { shop: ["shop/c.drawio"] }, "a.dbml"],
@@ -49,7 +50,7 @@ describe("영향받는 탭", () => {
 
 it("하위 폴더가 하나뿐인 폴더는 한 줄로 묶고, 접힌 폴더의 안은 내지 않는다", () => {
   const docs = [{ path: "a/b/c/x.dbml", kind: "erd" as const }, { path: "s/one/y.dbml", kind: "erd" as const }, { path: "s/two/z.dbml", kind: "erd" as const }];
-  const tree = buildTree({ docs, folders: ["a/b/c", "s/one", "s/two"] });
+  const tree = buildTree({ docs, folders: ["a/b/c", "s/one", "s/two"], skipped: [] });
   const show = (open: string[]) => sidebarRows(tree, new Set(open)).map((r) => (r.type === "folder" ? `${r.depth} ${r.label} (${r.count}) → ${r.path}` : `${r.depth} ${r.doc.path}`));
   expect(show([])).toEqual(["0 a/b/c (1) → a/b/c", "0 s (2) → s"]);
   expect(show(["a/b/c", "s"])).toEqual(["0 a/b/c (1) → a/b/c", "1 a/b/c/x.dbml", "0 s (2) → s", "1 one (1) → s/one", "1 two (1) → s/two"]);

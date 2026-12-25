@@ -1,6 +1,6 @@
 // ErdModel + 위치 → React Flow 노드·선 (DESIGN 8.4·9·26.2). 순수 함수다.
 import type { Edge, Node } from "@xyflow/react";
-import type { ErdGroup, ErdModel, ErdNote, ErdRef, ErdTable, ErdView, TableId } from "./model";
+import type { ErdGroup, ErdModel, ErdNote, ErdRef, ErdRefEnd, ErdTable, ErdView, TableId } from "./model";
 import { estimateSize, groupRect, own, type LayoutFile, type Rect, type Size, type XY } from "./layout";
 
 export type TableFlowNode = Node<{ table: ErdTable }, "table">;
@@ -25,6 +25,8 @@ export function refTooltip(r: ErdRef): string | undefined {
   return lines.filter(Boolean).join("\n") || undefined;
 }
 
+const endLabel = (e: ErdRefEnd) => `${e.table}.${e.columns.join("+")}`;
+
 /** view가 있으면 그 보기의 표와 메모만, 양 끝이 모두 보이는 관계만 낸다. 숨은 표의 위치는 그대로 둔다. */
 export function toFlow(model: ErdModel, layout: Pick<LayoutFile, "tables" | "notes">, view: ErdView | null) {
   const positions = layout.tables;
@@ -34,13 +36,22 @@ export function toFlow(model: ErdModel, layout: Pick<LayoutFile, "tables" | "not
   const tables = model.tables.filter((t) => positions[t.id] && (!shownTables || shownTables.has(t.id)));
   const visible = new Set(tables.map((t) => t.id));
 
+  const near = new Map<TableId, Set<TableId>>();
+  for (const { ends: [a, b] } of model.refs) {
+    if (a.table === b.table) continue;
+    near.set(a.table, (near.get(a.table) ?? new Set()).add(b.table));
+    near.set(b.table, (near.get(b.table) ?? new Set()).add(a.table));
+  }
+  // 화면 읽기 프로그램이 읽을 이름
+  const tableLabel = (t: ErdTable) => `테이블 ${t.id}, 열 ${t.columns.length}개, ${near.has(t.id) ? `이어진 테이블 ${[...near.get(t.id)!].join(", ")}` : "이어진 테이블 없음"}`;
+
   const nodes: PlacedFlowNode[] = [
-    ...tables.map((t): TableFlowNode => ({ id: t.id, type: "table", position: positions[t.id], data: { table: t } })),
+    ...tables.map((t): TableFlowNode => ({ id: t.id, type: "table", position: positions[t.id], ariaLabel: tableLabel(t), data: { table: t } })),
     ...model.notes
       .filter((n) => own(layout.notes, n.name) && (!shownNotes || shownNotes.has(n.name)))
       .map((n): NoteFlowNode => {
         const { x, y, width, height } = own(layout.notes, n.name)!;
-        return { id: noteNodeId(n.name), type: "stickyNote", position: { x, y }, width, height, data: { note: n } };
+        return { id: noteNodeId(n.name), type: "stickyNote", position: { x, y }, width, height, ariaLabel: `메모 ${n.name}`, data: { note: n } };
       }),
   ];
 
@@ -57,6 +68,7 @@ export function toFlow(model: ErdModel, layout: Pick<LayoutFile, "tables" | "not
       return {
         id: r.id,
         type: "ref",
+        ariaLabel: `관계 ${endLabel(a)} (${a.cardinality}), ${endLabel(b)} (${b.cardinality})`,
         source: a.table,
         target: b.table,
         sourceHandle: handleId(sourceSide, a.columns[0]),
@@ -94,7 +106,9 @@ export function groupNodes(groups: ErdGroup[], tables: TableFlowNode[]): GroupFl
       height: rect.height,
       measured: { width: rect.width, height: rect.height }, // 끄는 동안 매 프레임 새로 만들므로, 크기를 알려 다시 재지 않게 한다
       data: { group },
+      ariaLabel: `그룹 ${group.name}, 테이블 ${members.length}개`,
       selectable: false,
+      focusable: false, // 고르는 것은 이름표를 누르거나 테이블 찾기로 한다
       dragHandle: ".erd-group-label",
       zIndex: -1,
     }];
@@ -172,5 +186,6 @@ export const sameNode = (a: PlacedFlowNode, b: PlacedFlowNode) =>
   a.position.y === b.position.y &&
   a.width === b.width &&
   a.height === b.height &&
+  a.ariaLabel === b.ariaLabel &&
   JSON.stringify(a.data) === JSON.stringify(b.data);
 export const sameEdge = (a: RefFlowEdge, b: RefFlowEdge) => JSON.stringify(a) === JSON.stringify(b);

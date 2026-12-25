@@ -1,0 +1,19 @@
+Table users {
+  id int [pk]
+}
+
+Table purchases {
+  id int [pk]
+  user_id int
+  total int
+
+  indexes {
+    user_id [name: 'ix_order_user']
+  }
+
+  checks {
+    `total >= 0` [name: 'ck_order_total']
+  }
+}
+
+Ref fk_order_user: purchases.user_id > users.id

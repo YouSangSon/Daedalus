@@ -14,11 +14,13 @@
       {
         "title": "Daedalus",
         "width": 1280,
-        "height": 820
+        "height": 820,
+        "minWidth": 640,
+        "minHeight": 420
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost https://api.github.com/repos/YouSangSon/Daedalus/releases/latest"
+      "csp": "default-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost https://api.github.com/repos/YouSangSon/Daedalus/releases/latest; frame-src drawio: http://drawio.sandbox.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "bundle": {

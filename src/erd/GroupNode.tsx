@@ -2,6 +2,7 @@
 import { memo } from "react";
 import type { NodeProps } from "@xyflow/react";
 import type { GroupFlowNode } from "./flow";
+import { inkOn } from "./ink";
 import { GROUP_COLOR } from "./layout";
 
 export const GroupNode = memo(function GroupNode({ data: { group } }: NodeProps<GroupFlowNode>) {
@@ -9,7 +10,7 @@ export const GroupNode = memo(function GroupNode({ data: { group } }: NodeProps<
   return (
     <div className="erd-group" style={{ borderColor: color }}>
       <div className="erd-group-fill" style={{ background: color }} />
-      <div className="erd-group-label" style={{ background: color }} title={group.note}>
+      <div className="erd-group-label" style={{ background: color, color: inkOn(color) }} title={group.note}>
         {group.name}
       </div>
     </div>

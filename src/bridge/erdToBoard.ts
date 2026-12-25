@@ -2,6 +2,7 @@
 // 골격을 실제 요소로 만드는 convertToExcalidrawElements는 화살표를 상자에 묶기만 하고 위치는 계산하지 않는다. 그래서 끝점을 여기서 정한다.
 import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/element/transform";
 import type { Arrowhead, ExcalidrawLinearElement } from "@excalidraw/excalidraw/element/types";
+import { inkOn } from "../erd/ink";
 import { GROUP_COLOR, groupRect, own } from "../erd/layout";
 import { DEFAULT_SCHEMA, type Cardinality, type ErdModel, type ErdRefEnd, type TableId } from "../erd/model";
 
@@ -77,10 +78,11 @@ export function erdToBoard(model: ErdModel, rects: Record<TableId, Rect>, notes:
     const rect = groupRect(g.tables.flatMap((id) => boxes.get(id) ?? []));
     if (!rect) return [];
     const color = g.color ?? GROUP_COLOR;
+    // 바탕이 30%라 이름은 그룹 색과 관계없이 검은 글자가 읽힌다
     // Excalidraw 그룹(groupIds)으로 묶지 않는다. 묶으면 표 하나를 고칠 때마다 더블클릭으로 그룹 안에 들어가야 한다
     return [
       { type: "rectangle", ...rect, strokeColor: color, backgroundColor: color, fillStyle: "solid", opacity: 30, ...link(`group:${g.name}`) },
-      { type: "text", x: rect.x + 8, y: rect.y + 6, text: g.name, fontSize: 16, strokeColor: color, ...link(`group-label:${g.name}`) },
+      { type: "text", x: rect.x + 8, y: rect.y + 6, text: g.name, fontSize: 16, strokeColor: "#1e1e1e", ...link(`group-label:${g.name}`) },
     ];
   });
 
@@ -110,7 +112,7 @@ export function erdToBoard(model: ErdModel, rects: Record<TableId, Rect>, notes:
         backgroundColor: background,
         fillStyle: "solid",
         ...link(`note:${n.name}`),
-        label: { text: n.content, fontSize: 16, textAlign: "left", verticalAlign: "top" },
+        label: { text: n.content, fontSize: 16, textAlign: "left", verticalAlign: "top", ...(n.color && n.color !== "none" && { strokeColor: inkOn(n.color) }) },
       }];
     }),
   ];

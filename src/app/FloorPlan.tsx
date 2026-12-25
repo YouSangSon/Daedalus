@@ -104,10 +104,10 @@ export function FloorPlan({ workspace, listing, docs, recent, diskTick, state, q
                 onClick={() => onOpen(doc.path)}
               >
                 <span className="card-picture">
-                  {doc.kind === "erd" ? <ErdThumb root={workspace.root} path={doc.path} diskTick={diskTick} /> : <Icon name={doc.kind} className={`kind-${doc.kind}`} />}
+                  {doc.kind === "erd" && !doc.onlineOnly ? <ErdThumb root={workspace.root} path={doc.path} diskTick={diskTick} /> : <Icon name={doc.kind} className={`kind-${doc.kind}`} />}
                 </span>
                 <b>{baseName(doc.path)}</b>
-                <small>{doc.path === last ? "여기서 이어 하기" : at === undefined ? KIND_LABEL[doc.kind] : whenText(at, now)}</small>
+                <small>{doc.path === last ? "여기서 이어 하기" : doc.onlineOnly ? "온라인에만 있음" : at === undefined ? KIND_LABEL[doc.kind] : whenText(at, now)}</small>
               </button>
             );
           })}

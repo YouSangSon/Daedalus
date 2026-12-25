@@ -4,7 +4,7 @@ import { buildTree, folderOf } from "./fileOps";
 import { CARD_WIDTH, planLayout, roomsOf } from "./planLayout";
 
 const docsOf = (...paths: string[]): DocEntry[] => paths.map((path) => ({ path, kind: "erd" }));
-const treeOf = (docs: DocEntry[]) => buildTree({ docs, folders: [...new Set(docs.map((d) => folderOf(d.path)).filter(Boolean))] });
+const treeOf = (docs: DocEntry[]) => buildTree({ docs, folders: [...new Set(docs.map((d) => folderOf(d.path)).filter(Boolean))], skipped: [] });
 const plan = (docs: DocEntry[], opened: number, width: number, height: number) => planLayout(roomsOf(treeOf(docs), docs), docs, opened, width, height);
 
 test("하위 폴더로 갈리는 폴더만 나누고, 방 안은 최근 순서다", () => {

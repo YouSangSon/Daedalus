@@ -1,6 +1,6 @@
 // 마이그레이션 SQL 창 (DESIGN 26.4). 기준(Git 커밋이나 다른 .dbml) → 지금 편집기 내용의 SQL을 보여 준다.
 import { useEffect, useState } from "react";
-import { api, type GitLog } from "../api";
+import { api, type GitLog, type Listing } from "../api";
 import { docList } from "../app/docList";
 import { Modal } from "../app/Modal";
 import { describeError, SQL_DIALECTS, type SqlDialect } from "./exportErd";
@@ -26,6 +26,7 @@ export function MigrationDialog(props: {
   const { path, name, current, readOther, onClose } = props;
   const [log, setLog] = useState<GitLog | { status: "error"; text: string } | null>(null);
   const [others, setOthers] = useState<string[] | null>(null);
+  const [unread, setUnread] = useState(false); // 폴더를 끝까지 읽지 못했다
   const [base, setBase] = useState<Base | null>(null);
   const [dialect, setDialect] = useState<SqlDialect>("postgres");
   const [result, setResult] = useState<Result | null>(null);
@@ -33,17 +34,16 @@ export function MigrationDialog(props: {
 
   useEffect(() => {
     api.gitLog(path).then(setLog, (e) => setLog({ status: "error", text: describeError(e) }));
-    docList.full().then(
-      (l) => setOthers(l.docs.filter((d) => d.kind === "erd" && d.path !== path).map((d) => d.path)),
-      () => setOthers([]),
-    );
+    const show = (l: Listing) => setOthers(l.docs.filter((d) => d.kind === "erd" && d.path !== path).map((d) => d.path));
+    docList.full().then(show, () => (setUnread(true), show(docList.getState().listing))); // 읽은 데까지는 고를 수 있게 한다
   }, [path]);
 
-  // 기본 기준은 마지막 커밋이다. Git을 쓸 수 없으면 첫 번째 다른 .dbml을 고른다.
+  // 기본 기준은 마지막 커밋이다. Git을 쓰지 않는 폴더면 첫 번째 다른 .dbml을 고른다.
+  // Git 기록을 읽다 실패했으면 고르지 않는다. 엉뚱한 파일과 비교한 SQL을 받게 된다
   useEffect(() => {
     if (base || !log) return;
     if (log.status === "ok" && log.commits.length > 0) setBase({ kind: "git", hash: log.commits[0].hash, label: commitLabel(log.commits[0]) });
-    else if (others?.length) setBase({ kind: "file", path: others[0] });
+    else if (log.status !== "error" && others?.length) setBase({ kind: "file", path: others[0] });
   }, [base, log, others]);
 
   useEffect(() => {
@@ -105,7 +105,7 @@ export function MigrationDialog(props: {
             </ul>
           </fieldset>
           <fieldset disabled={!others?.length}>
-            <legend>다른 .dbml{others?.length === 0 && <span className="migration-off"> · 작업 폴더에 다른 ERD가 없습니다</span>}</legend>
+            <legend>다른 .dbml{others?.length === 0 && !unread && <span className="migration-off"> · 작업 폴더에 다른 ERD가 없습니다</span>}{unread && <span className="migration-off"> · 폴더를 끝까지 읽지 못해 빠진 것이 있을 수 있습니다</span>}</legend>
             <ul>
               {others?.map((p) => (
                 <li key={p}>
@@ -131,7 +131,7 @@ export function MigrationDialog(props: {
               {result.text}
             </p>
           ) : (
-            <pre className="migration-sql" aria-label="마이그레이션 SQL">
+            <pre className="migration-sql" role="region" aria-label="마이그레이션 SQL" tabIndex={0}>
               {sql ?? (base ? "만드는 중…" : "기준을 고르세요")}
             </pre>
           )}

@@ -12,8 +12,11 @@ import { McpDialog } from "./McpDialog";
 import { Modal } from "./Modal";
 import { isTrashKey, KEYS, onCommand } from "./shortcuts";
 import { ShortcutsDialog } from "./ShortcutsDialog";
+import type { AutoCheck } from "./update";
 import { savedTheme, setTheme, THEMES, type Theme } from "./theme";
 import { KIND_LABEL, KINDS, NewItemForm, isTyping, type NewItem } from "./NewItemForm";
+import { VersionsDialog } from "./VersionsDialog";
+import { savedZoom, type ZoomStep } from "./zoom";
 
 const INDENT = 14;
 
@@ -22,6 +25,8 @@ interface Props {
   listing: Listing;
   docs: DocEntry[]; // 최근에 연 순서. 찾은 문서를 이 순서로 보인다
   reading: boolean; // 아직 전체를 한 번도 다 읽지 못했다
+  failed: boolean; // 마지막 읽기가 실패했다
+  onRetry(): void;
   active: string | null;
   query: string;
   onQuery(query: string): void;
@@ -31,6 +36,10 @@ interface Props {
   onShow(): void; // 접혀 있으면 펼친다
   onOpenFolder(): void;
   onCheckUpdate(): void;
+  autoCheck: AutoCheck;
+  onAutoCheck(on: boolean): void;
+  onZoom(step: ZoomStep): void;
+  onDiagnostics(): void;
   onFeedback(): void;
   onLicenses(): void;
   onLog(): void;
@@ -41,6 +50,9 @@ interface Props {
   onCreateFolder(path: string): Promise<boolean>;
   onMove(from: string, to: string): Promise<boolean>;
   onTrash(path: string, isFolder: boolean): Promise<boolean>;
+  onCopyVersion(path: string, at: number): void;
+  onRestoreVersion(path: string, at: number): void;
+  onClearVersions(): void;
   onFolderContents(path: string): Promise<FolderContents | null>;
 }
 
@@ -68,6 +80,8 @@ export function Sidebar(props: Props) {
   const workspaceButton = useRef<HTMLButtonElement>(null);
   const [showKeys, setShowKeys] = useState(false);
   const [showMcp, setShowMcp] = useState(false);
+  const [clearing, setClearing] = useState(false); // 모든 이전 버전을 지울지 묻는 중
+  const [versionsOf, setVersionsOf] = useState<string | null>(null); // 이전 버전을 고르는 중인 문서
   const focusNext = useRef<string | null>(null); // 다시 그린 뒤 초점을 줄 줄
 
   const tree = useMemo(() => buildTree(listing), [listing]);
@@ -184,6 +198,26 @@ export function Sidebar(props: Props) {
   function cancelTrash() {
     focusNext.current = confirm?.path ?? null; // 방향키로 보던 줄로 돌아간다
     setConfirm(null);
+  }
+
+  function closeClearing() {
+    flushSync(() => setClearing(false));
+    workspaceButton.current?.focus();
+  }
+
+  function closeVersions() {
+    focusNext.current = versionsOf; // 방향키로 보던 줄로 돌아간다
+    setVersionsOf(null);
+  }
+
+  async function trash(item: Item) {
+    const at = keys.indexOf(item.path);
+    const kept = (key: string) => key !== item.path && !key.startsWith(`${item.path}/`);
+    const next = keys.slice(at + 1).find(kept) ?? keys.slice(0, Math.max(at, 0)).reverse().find(kept);
+    if (!(await props.onTrash(item.path, item.isFolder)) || document.activeElement !== document.body) return;
+    if (next === undefined) return searchBox.current?.focus();
+    focusNext.current = next;
+    openFolders([]); // 다시 그려 초점을 옮긴다
   }
 
   function startRename(path: string) {
@@ -365,6 +399,7 @@ export function Sidebar(props: Props) {
             const done = await props.onCreateFolder(path);
             if (done) {
               setSelected(path); // 바로 그 안에 새 문서를 만들 수 있게
+              focusNext.current = path;
               openFolders(withParents(folderOf(path)));
             }
             return done;
@@ -420,7 +455,18 @@ export function Sidebar(props: Props) {
         {props.reading ? (
           <li className="empty">폴더를 읽는 중…</li>
         ) : (
-          rows.length === 0 && <li className="empty">{searching ? `"${query.trim()}"에 맞는 문서가 없습니다.` : "아직 문서가 없습니다."}</li>
+          rows.length === 0 && !(props.failed && !searching) && <li className="empty">{searching ? `"${query.trim()}"에 맞는 문서가 없습니다.` : "아직 문서가 없습니다."}</li>
+        )}
+        {props.failed && (
+          <li className="empty">
+            폴더를 끝까지 읽지 못했습니다. <button onClick={props.onRetry}>다시 읽기</button>
+          </li>
+        )}
+        {listing.skipped.length > 0 && (
+          <li className="empty" title={listing.skipped.join("\n")}>
+            읽을 수 없는 폴더 {listing.skipped.length}개는 뺐습니다: {listing.skipped.slice(0, 3).join(", ")}
+            {listing.skipped.length > 3 && " …"}
+          </li>
         )}
       </ul>
 
@@ -444,6 +490,15 @@ export function Sidebar(props: Props) {
                 <Icon name="update" />
                 업데이트 확인
               </button>
+              <button
+                role="menuitemcheckbox"
+                aria-checked={props.autoCheck === "on"}
+                disabled={props.autoCheck === "managed"}
+                onClick={() => (setTopMenu(null), props.onAutoCheck(props.autoCheck === "off"))}
+              >
+                <Icon name="check" />
+                새 버전 자동 확인{props.autoCheck === "managed" && " (관리자가 껐습니다)"}
+              </button>
               <button role="menuitem" onClick={() => (setTopMenu(null), props.onFeedback())}>
                 <Icon name="feedback" />
                 의견 보내기
@@ -452,9 +507,17 @@ export function Sidebar(props: Props) {
                 <Icon name="paper" />
                 오류 기록 열기
               </button>
+              <button role="menuitem" onClick={() => (setTopMenu(null), props.onDiagnostics())}>
+                <Icon name="paper" />
+                진단 정보
+              </button>
               <button role="menuitem" onClick={() => (setTopMenu(null), props.onLicenses())}>
                 <Icon name="paper" />
                 오픈소스 라이선스
+              </button>
+              <button role="menuitem" onClick={() => (setTopMenu(null), setClearing(true))}>
+                <Icon name="close" />
+                이전 버전 모두 지우기
               </button>
               <hr />
               <p className="menu-title">화면 밝기</p>
@@ -464,6 +527,19 @@ export function Sidebar(props: Props) {
                   {THEMES[theme]}
                 </button>
               ))}
+              <hr />
+              <p className="menu-title">화면 크기 {Math.round(savedZoom() * 100)}%</p>
+              <div className="menu-zoom">
+                <button role="menuitem" onClick={() => props.onZoom("zoomOut")}>
+                  작게
+                </button>
+                <button role="menuitem" onClick={() => props.onZoom("zoomReset")}>
+                  원래대로
+                </button>
+                <button role="menuitem" onClick={() => props.onZoom("zoomIn")}>
+                  크게
+                </button>
+              </div>
             </>
           ) : (
             <>
@@ -521,6 +597,9 @@ export function Sidebar(props: Props) {
                       다른 폴더로 옮기기
                     </button>
                   )}
+                  <button role="menuitem" onClick={() => (setMenu(null), setVersionsOf(menu.path))}>
+                    이전 버전
+                  </button>
                 </>
               )}
               <hr />
@@ -536,6 +615,30 @@ export function Sidebar(props: Props) {
       {showKeys && <ShortcutsDialog onClose={() => (flushSync(() => setShowKeys(false)), workspaceButton.current?.focus())} />}
       {showMcp && <McpDialog onClose={() => (flushSync(() => setShowMcp(false)), workspaceButton.current?.focus())} />}
 
+      {clearing && (
+        <Modal role="alertdialog" labelledBy="clear-title" onClose={closeClearing}>
+          <h2 id="clear-title">이전 버전을 모두 지울까요?</h2>
+          <p>모든 작업 폴더에서 남긴 이전 버전을 지웁니다. 문서는 그대로입니다. 되돌릴 수 없습니다.</p>
+          <div className="modal-actions">
+            <button autoFocus onClick={closeClearing}>
+              취소
+            </button>
+            <button className="danger" onClick={() => (closeClearing(), props.onClearVersions())}>
+              모두 지우기
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {versionsOf !== null && (
+        <VersionsDialog
+          path={versionsOf}
+          onCopy={(at) => (setVersionsOf(null), props.onCopyVersion(versionsOf, at))}
+          onRestore={(at) => (closeVersions(), props.onRestoreVersion(versionsOf, at))}
+          onClose={closeVersions}
+        />
+      )}
+
       {confirm && (
         <Modal role="alertdialog" labelledBy="trash-title" onClose={cancelTrash}>
           <h2 id="trash-title">휴지통으로 보낼까요?</h2>
@@ -549,7 +652,7 @@ export function Sidebar(props: Props) {
               className="danger"
               onClick={() => {
                 setConfirm(null);
-                void props.onTrash(confirm.path, confirm.isFolder);
+                void trash(confirm);
               }}
             >
               휴지통으로 보내기

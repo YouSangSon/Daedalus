@@ -1,6 +1,7 @@
 // SQL 형식 목록과 ERD 이미지 (DESIGN 9). SQL 변환은 sqlCore.ts가 한다.
 import { toSvg } from "html-to-image";
 import type { Rect } from "@xyflow/react";
+import { MULTI_FILE, multiFileError } from "./multiFile.ts";
 
 export type SqlDialect = "postgres" | "mysql" | "mssql" | "oracle";
 export type SqlSource = SqlDialect | "snowflake";
@@ -15,8 +16,10 @@ export const SQL_SOURCES: { value: SqlSource; label: string }[] = [...SQL_DIALEC
 
 /** @dbml/core의 오류({ diags: [{ message|text, location }] })를 한 줄로 바꾼다. ANTLR 오류는 기대 토큰 목록이 길어 자른다. */
 export function describeError(e: unknown): string {
-  const diag = (e as { diags?: { message?: string; text?: string; location?: { start?: { line?: number } } }[] })?.diags?.[0];
-  const text = diag ? `${diag.location?.start?.line ?? "?"}번째 줄: ${diag.message ?? diag.text ?? ""}` : e instanceof Error ? e.message : String(e);
+  const diags = (e as { diags?: { code?: number; message?: string; text?: string; location?: { start?: { line?: number } } }[] })?.diags ?? [];
+  const multiFile = multiFileError(diags);
+  const diag = multiFile ?? diags[0];
+  const text = diag ? `${diag.location?.start?.line ?? "?"}번째 줄: ${multiFile ? MULTI_FILE : (diag.message ?? diag.text ?? "")}` : e instanceof Error ? e.message : String(e);
   return text.length > 200 ? `${text.slice(0, 200)}…` : text;
 }
 
@@ -45,6 +48,7 @@ export async function renderErdImage(viewport: HTMLElement, bounds: Rect, kind: 
   const stage = flow.parentElement!.cloneNode() as HTMLElement;
   const light = stage.appendChild(flow.cloneNode() as HTMLElement);
   const copy = light.appendChild(viewport.cloneNode(true) as HTMLElement);
+  copy.querySelectorAll(".selected").forEach((e) => e.classList.remove("selected")); // 고른 표시는 화면에만 둔다
   stage.style.cssText = `position: fixed; left: -100000px; top: 0; width: ${width}px; height: ${height}px`;
   light.style.colorScheme = "light";
   light.style.color = "var(--ink)"; // 물려받는 글자색은 이미 어두운 화면의 색으로 정해져 있다
