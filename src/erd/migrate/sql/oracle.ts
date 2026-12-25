@@ -42,7 +42,20 @@ const consColumns = (alias: string) =>
 const dropConstraintRun = (t: TableId, ctx: Ctx) => `EXECUTE IMMEDIATE 'ALTER TABLE ${inString(table(t, ctx))} DROP CONSTRAINT "' || n || '"';`;
 
 function dropIndex(t: TableId, i: IndexSnap, ctx: Ctx): Rendered {
-  if (i.name) return { stmts: [{ step: 2, sql: `DROP INDEX ${showsSchema(t, ctx) ? q(t.schema) + "." : ""}${q(i.name)};` }] };
+  if (i.name) {
+    const drop = `DROP INDEX ${showsSchema(t, ctx) ? q(t.schema) + "." : ""}${q(i.name)}`;
+    if (!i.unique) return { stmts: [{ step: 2, sql: `${drop};` }] };
+    // DB에서 가져온 이름 있는 유니크는 제약일 수 있다. 제약이 쓰는 인덱스는 DROP INDEX로 지우지 못한다(ORA-02429)
+    const sql = `DECLARE
+  c NUMBER;
+BEGIN
+  SELECT COUNT(*) INTO c FROM all_constraints WHERE owner = ${owner(t, ctx)} AND table_name = ${literal(t.name)} AND constraint_name = ${literal(i.name)} AND constraint_type = 'U';
+  IF c > 0 THEN EXECUTE IMMEDIATE 'ALTER TABLE ${inString(table(t, ctx))} DROP CONSTRAINT ${inString(q(i.name))}';
+  ELSE EXECUTE IMMEDIATE '${inString(drop)}'; END IF;
+END;
+/`;
+    return { stmts: [{ step: 2, sql }] };
+  }
   if (i.columns.some((c) => c.expression)) return { stmts: [], unsupported: `${tableText(t)}의 이름 없는 식 인덱스는 찾아 지울 수 없습니다. DBML에서 인덱스에 이름을 붙이세요` };
   const cols = i.columns.map((c) => c.value).join(",");
   // 유니크는 제약(ALTER TABLE ADD UNIQUE)이면 제약을, 인덱스만 있으면 인덱스를 지운다. 기본키의 인덱스는 건드리지 않는다
@@ -76,7 +89,8 @@ function indexStmt(t: TableId, i: IndexSnap, ctx: Ctx): Rendered {
 function addForeignKey(f: ForeignKeySnap, ctx: Ctx): Stmt[] {
   const name = f.name ? `CONSTRAINT ${q(f.name)} ` : "";
   // Oracle에는 ON UPDATE가 없다. 내보내기도 ON DELETE만 쓴다
-  const onDelete = f.onDelete ? ` ON DELETE ${f.onDelete.toUpperCase()}` : "";
+  // ON DELETE는 CASCADE와 SET NULL만 받는다. RESTRICT·NO ACTION은 적지 않았을 때의 동작이다
+  const onDelete = f.onDelete && !/^(restrict|no action)$/i.test(f.onDelete) ? ` ON DELETE ${f.onDelete.toUpperCase()}` : "";
   const grant: Stmt[] = f.table.schema !== f.refTable.schema ? [{ step: 9, sql: `GRANT REFERENCES ON ${table(f.refTable, ctx)} TO PUBLIC;` }] : [];
   return [
     ...grant,
@@ -129,16 +143,17 @@ const retypes = (from: ColumnSnap, to: ColumnSnap) => changedParts(from, to).typ
 
 function alterColumn(t: TableId, from: ColumnSnap, to: ColumnSnap, ctx: Ctx): Rendered {
   const p = changedParts(from, to);
-  if (p.increment && to.increment) return { stmts: [], unsupported: `Oracle은 있는 컬럼 ${columnText(t, to.name)}를 자동 증가(identity)로 바꾸지 못합니다` };
+  const adds = p.increment && to.increment; // 못 바꾸지만 같은 컬럼의 나머지 변경은 낸다
+  const text = `Oracle은 있는 컬럼 ${columnText(t, to.name)}를 자동 증가(identity)로 바꾸지 못합니다`;
   const modify = (what: string): Stmt => ({ step: 6, sql: `ALTER TABLE ${table(t, ctx)} MODIFY (${q(to.name)} ${what});` });
   const stmts: Stmt[] = [];
-  if (p.increment) stmts.push(modify("DROP IDENTITY"));
+  if (p.increment && !adds) stmts.push(modify("DROP IDENTITY"));
   if (retypes(from, to)) stmts.push(modify(typeSql(to)));
   // Oracle은 기본값을 없애지 못한다. DEFAULT NULL이 기본값이 없는 것과 같게 동작한다
   if (p.default || (p.increment && to.default)) stmts.push(modify(to.default ? defaultSql(to).trim() : "DEFAULT NULL"));
   if (p.notNull || (p.increment && !to.notNull)) stmts.push(to.notNull ? modify("NOT NULL") : { step: 6, sql: allowNull(t, to.name, ctx) });
   if (p.note) stmts.push(columnComment(t, to, ctx));
-  return { stmts };
+  return { stmts, ...(adds && { warnings: [{ key: `unsupported:${text}`, kind: "unsupported", text }] }) };
 }
 
 /** enum CHECK와 이름 없는 CHECK를 모두 지우고 지금 것을 다시 건다. NOT NULL이 만든 CHECK("c" IS NOT NULL)와 이름 있는 CHECK는 남긴다 */
@@ -164,6 +179,7 @@ END;
 const statements: Dialect = {
   label: "Oracle",
   blocksAlter: (_, from, to) => retypes(from, to),
+  oneIncrement: true,
   namesPerSchema: ["index", "constraint"],
   transaction: "Oracle의 DDL은 문마다 확정됩니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. PL/SQL 블록은 / 줄에서 실행됩니다",
   // SQL*Plus는 주석 안의 &에서도 값을 묻는다. PL/SQL 블록의 / 줄처럼 SQL*Plus에서 실행하는 것을 전제로 한다
@@ -210,7 +226,12 @@ const statements: Dialect = {
         return { stmts: hold ? stmts.map((x) => ({ ...x, hold })) : stmts, ...(narrowed && { warnings: [narrowed] }) };
       }
       case "addForeignKey":
-        return { stmts: addForeignKey(c.fk, ctx) };
+        return {
+          stmts: addForeignKey(c.fk, ctx),
+          ...(c.fk.onUpdate && !/^(restrict|no action)$/i.test(c.fk.onUpdate) && {
+            warnings: [{ key: `on-update:${JSON.stringify(c.fk)}`, kind: "unsupported", text: `Oracle에는 ON UPDATE가 없어 ${tableText(c.fk.table)}(${c.fk.columns.join(", ")}) 외래키의 ON UPDATE ${c.fk.onUpdate.toUpperCase()}를 뺍니다` }],
+          }),
+        };
       case "dropForeignKey":
         return { stmts: [dropForeignKey(c.fk, ctx)] };
       case "setTableComment":

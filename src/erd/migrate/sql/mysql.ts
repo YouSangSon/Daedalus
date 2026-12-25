@@ -1,9 +1,10 @@
 // MySQL. 타입 표기·enum(컬럼의 ENUM)·주석은 @dbml/core의 MysqlExporter와 같게 쓴다.
 // 이름 없는 제약은 information_schema에서 이름을 찾아 PREPARE로 지운다. 프로시저를 만들지 않으려고 한 문으로 만든다.
 import type { Change } from "../diff.ts";
-import type { ColumnSnap, ForeignKeySnap, IndexSnap, TableId, TableSnap } from "../snapshot.ts";
-import { changedParts, columnText, defaultSql, narrows, showsSchema, type Ctx, type Dialect, type Rendered, type Stmt } from "./dialect.ts";
+import { tableKey, type ColumnSnap, type ForeignKeySnap, type IndexSnap, type TableId, type TableSnap } from "../snapshot.ts";
+import { changedParts, columnText, defaultSql, narrows, showsSchema, type Ctx, type Dialect, type Placed, type Rendered, type Stmt } from "./dialect.ts";
 import { lossOf } from "./loss.ts";
+import { gains } from "./plan.ts";
 
 const ENCODE: Record<string, string> = { "\\": "\\\\", "'": "''", "\0": "\\0", "\b": "\\b", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\x1a": "\\Z" };
 const quote = (s: string) => `'${s.replace(/[\\\0\b\n\r\t\x1a']/g, (c) => ENCODE[c])}'`;
@@ -33,9 +34,11 @@ const run = (select: string, step: Stmt["step"], orNothing = false): Stmt => ({
 });
 
 function dropUnnamedIndex(t: TableId, columns: string[], unique: boolean, ctx: Ctx, step: Stmt["step"]): Stmt {
+  // 같은 컬럼에 이름 있는 인덱스를 새로 만들었으면 그것은 두고 이름 없던 것을 지운다
+  const named = ctx.after.tables.find((x) => tableKey(x.id) === tableKey(t))?.indexes.flatMap((i) => i.name ?? []) ?? [];
   return run(
     `SELECT CONCAT('ALTER TABLE ', ${tableInString(t, ctx)}, ' DROP INDEX ', ${quotedName("INDEX_NAME")}) FROM information_schema.STATISTICS ` +
-      `WHERE TABLE_SCHEMA = ${schemaOf(t, ctx)} AND TABLE_NAME = ${quote(t.name)} AND INDEX_NAME <> 'PRIMARY' AND NON_UNIQUE = ${unique ? 0 : 1} ` +
+      `WHERE TABLE_SCHEMA = ${schemaOf(t, ctx)} AND TABLE_NAME = ${quote(t.name)} AND INDEX_NAME NOT IN (${["PRIMARY", ...named].map(quote).join(", ")}) AND NON_UNIQUE = ${unique ? 0 : 1} ` +
       `GROUP BY INDEX_NAME HAVING GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ',') = ${quote(columns.join(","))} LIMIT 1`,
     step,
   );
@@ -88,11 +91,94 @@ function createTable(t: TableSnap, ctx: Ctx): Stmt[] {
   ];
 }
 
+/** ALTER TABLE 한 문에 넣을 수 있는 변경의 절과, 절을 쓰는 순서 */
+function clause(c: Change): { order: number; sql: string } | undefined {
+  switch (c.op) {
+    case "addColumn":
+      return { order: 1, sql: `ADD COLUMN ${columnSql(c.column)}` };
+    case "alterColumn":
+      return { order: gains(c) ? 2.5 : 2, sql: `MODIFY COLUMN ${columnSql(c.to)}` }; // 자동 증가는 하나뿐이라 옛 것부터 그만둔다
+    case "dropPrimaryKey":
+      return { order: 3, sql: "DROP PRIMARY KEY" };
+    case "dropIndex":
+      return c.index.name ? { order: 3, sql: `DROP INDEX ${q(c.index.name)}` } : undefined;
+    case "addPrimaryKey":
+      return { order: 4, sql: `ADD PRIMARY KEY (${c.columns.map(q).join(", ")})` };
+    case "addIndex":
+      return { order: 5, sql: `ADD ${indexSql(c.index)}` };
+  }
+}
+/** 기본키·인덱스의 첫 컬럼. AUTO_INCREMENT 컬럼은 어떤 키의 첫 컬럼이어야 한다(오류 1075) */
+const leading = (c: Change) =>
+  c.op === "addPrimaryKey" || c.op === "dropPrimaryKey" ? c.columns[0] : (c.op === "addIndex" || c.op === "dropIndex") && !c.index.columns[0].expression ? c.index.columns[0].value : undefined;
+
+/**
+ * 자동 증가 컬럼과 그 키, 기본키 지우기와 만들기는 표마다 한 문으로 묶는다. 나누면 자동 증가 컬럼이 키 없이 남는 순간이 생겨 거부된다.
+ * 같은 주석 번호끼리만 묶는다. 함께 묶여야 하는 것은 sql/plan.ts가 같은 쪽에 두었다.
+ */
+function combine(placed: Placed[], ctx: Ctx) {
+  const groups = new Map<string, Placed[]>();
+  for (const p of placed) {
+    if (!("table" in p.change) || p.change.op === "createTable" || p.change.op === "dropTable" || p.stmts.length === 0) continue;
+    const key = JSON.stringify([tableKey(p.change.table), p.stmts[0].hold]);
+    groups.set(key, [...(groups.get(key) ?? []), p]);
+  }
+  for (const group of groups.values()) {
+    const picked = new Set<Placed>();
+    const pick = (match: (c: Change) => boolean) => group.filter((p) => match(p.change)).forEach((p) => picked.add(p));
+    const first = (match: (c: Change) => boolean) => {
+      const p = group.find((x) => match(x.change));
+      if (p) picked.add(p);
+    };
+    const drops = (column: string) => group.some((p) => p.change.op.startsWith("drop") && leading(p.change) === column);
+    // 자동 증가 컬럼: 되는 것, 그만두는 것, 지우는 것, 그대로인 것
+    const auto = (s: typeof ctx.before) => {
+      const t = "table" in group[0].change ? tableKey(group[0].change.table as TableId) : "";
+      return s.tables.find((x) => tableKey(x.id) === t)?.columns.find((c) => c.increment)?.name;
+    };
+    const was = auto(ctx.before);
+    const is = auto(ctx.after);
+    const gained = group.some((p) => gains(p.change) !== undefined);
+    if (gained) pick((c) => gains(c) !== undefined);
+    const covers = (column: string) => first((c) => c.op.startsWith("add") && leading(c) === column);
+    const stripped = group.find((p) => p.change.op === "dropColumn" && p.change.column.increment);
+    if (was !== undefined && drops(was)) pick((c) => c.op.startsWith("drop") && leading(c) === was);
+    if (was !== undefined && was !== is && (gained || drops(was))) pick((c) => c.op === "alterColumn" && c.from.name === was);
+    if (is !== undefined && (gained || (is === was && drops(is)))) covers(is);
+    // 기본키는 한 문에서 바꾼다. 기본키에서 빠지며 NULL을 허용하는 컬럼도 함께 고친다
+    if (group.some((p) => p.change.op === "dropPrimaryKey") && group.some((p) => p.change.op === "addPrimaryKey")) {
+      pick((c) => c.op === "dropPrimaryKey" || c.op === "addPrimaryKey");
+      const old = group.flatMap((p) => (p.change.op === "dropPrimaryKey" ? p.change.columns : []));
+      pick((c) => c.op === "alterColumn" && old.includes(c.to.name) && c.from.notNull && !c.to.notNull);
+    }
+    // 이름을 찾아 지우는 문은 묶을 수 없다. 새 키를 만들거나 자동 증가를 그만둔 뒤에 지운다
+    for (const p of picked)
+      if (!clause(p.change)) {
+        picked.delete(p);
+        for (const s of p.stmts) s.step = 8;
+        placed.push(...placed.splice(placed.indexOf(p), 1));
+      }
+    const clauses = [...picked].map((p) => clause(p.change)!);
+    if (stripped && "column" in stripped.change && (gained || drops(stripped.change.column.name)))
+      clauses.push({ order: 2, sql: `MODIFY COLUMN ${columnSql({ ...stripped.change.column, increment: false, notNull: false })}` });
+    if (clauses.length < 2) continue;
+    const kept = [...picked].find((p) => p.change.op === "addColumn") ?? [...picked][0];
+    const stmt = kept.stmts[0];
+    stmt.step = 6;
+    stmt.sql = `ALTER TABLE ${table((kept.change as { table: TableId }).table, ctx)} ${clauses.sort((a, b) => a.order - b.order).map((c) => c.sql).join(", ")};`;
+    for (const p of picked) p.stmts = p === kept ? [stmt] : [];
+    placed.push(...placed.splice(placed.indexOf(kept), 1)); // 6단계의 다른 MODIFY 뒤에 둔다
+  }
+}
+
 export const mysql: Dialect = {
   label: "MySQL",
   // 인덱스는 MySQL이 새 타입으로 다시 만든다
   blocksAlter: (constraint, from, to) => constraint !== "key" && changedParts(from, to).type && typeSql(from) !== typeSql(to),
   foreignKeyUsesIndex: true,
+  oneIncrement: true,
+  incrementNeedsKey: true,
+  combine,
   namesPerSchema: ["constraint"],
   transaction:
     "MySQL의 DDL은 문마다 확정됩니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. MODIFY COLUMN은 컬럼 정의를 통째로 다시 써서, DBML에 없는 문자셋·정렬·ON UPDATE는 기본값으로 돌아갑니다",
@@ -116,14 +202,17 @@ export const mysql: Dialect = {
         // UNIQUE·PRIMARY KEY는 정의에 다시 쓰지 않는다. 다시 쓰면 인덱스가 겹쳐 생긴다
         const stmt: Stmt = { step: 6, sql: `ALTER TABLE ${table(c.table, ctx)} MODIFY COLUMN ${columnSql(c.to)};` };
         const p = changedParts(c.from, c.to);
+        const zero: Rendered["warnings"] = gains(c)
+          ? [{ key: `risk-zero:${columnText(c.table, c.to.name)}`, kind: "risk", text: `${columnText(c.table, c.to.name)}에 자동 증가를 더합니다. 값이 0인 행은 새 번호를 받습니다` }]
+          : [];
         if (p.enumValues && c.from.enum && c.to.enum && narrows(c.from.enum.values, c.to.enum.values)) {
           const key = `enum-narrow:${columnText(c.table, c.to.name)}`;
           return {
             stmts: [{ ...stmt, hold: key }],
-            warnings: [{ key, kind: "drop", text: `${columnText(c.table, c.to.name)}의 ENUM에서 값을 빼거나 순서를 바꿉니다. 빠진 값을 쓰는 행이 있으면 실패하거나 값을 잃습니다` }],
+            warnings: [...zero, { key, kind: "drop", text: `${columnText(c.table, c.to.name)}의 ENUM에서 값을 빼거나 순서를 바꿉니다. 빠진 값을 쓰는 행이 있으면 실패하거나 값을 잃습니다` }],
           };
         }
-        return { stmts: [stmt] };
+        return { stmts: [stmt], warnings: zero };
       }
       case "addPrimaryKey":
         return { stmts: [{ step: 8, sql: `ALTER TABLE ${table(c.table, ctx)} ADD PRIMARY KEY (${c.columns.map(q).join(", ")});` }] };

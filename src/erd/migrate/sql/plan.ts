@@ -12,12 +12,17 @@ function keyOf(c: Change | undefined) {
   if (c?.op === "addIndex" || c?.op === "dropIndex") return { table: c.table, columns: c.index.columns.map((x) => x.value), unique: c.index.unique };
 }
 
+/** 이 변경으로 자동 증가가 되는 컬럼 */
+export const gains = (c: Change) => (c.op === "addColumn" && c.column.increment ? c.column.name : c.op === "alterColumn" && c.to.increment && !c.from.increment ? c.to.name : undefined);
+
 /** 고치는 표 */
 function tablesOf(c: Change): string[] {
   switch (c.op) {
     case "addForeignKey":
     case "dropForeignKey":
       return [tableKey(c.fk.table), tableKey(c.fk.refTable)];
+    case "addColumn":
+    case "dropColumn":
     case "alterColumn":
     case "addPrimaryKey":
     case "dropPrimaryKey":
@@ -59,6 +64,9 @@ function blocks(d: Change, o: Change, dialect: Dialect): boolean {
     o.op === "alterColumn" && on(o.table, t) && uses(o.to.name) && dialect.blocksAlter(kind, o.from, o.to);
   // 외래키가 참조할 새 키는 옛 키를 지워야 만들 수 있다
   const replacedKey = () => !d.optional && o.op === "addForeignKey" && sameSet(keyOf(d.again)?.columns ?? [], o.fk.refColumns);
+  // 새 자동 증가 컬럼은 새 키와 함께 만든다. 그 키를 만들려면 옛 키부터 지워야 한다
+  const key = d.op === "dropPrimaryKey" || d.op === "dropIndex" ? keyOf(d.again) : undefined;
+  if (key && dialect.incrementNeedsKey && gains(o) !== undefined && key.columns[0] === gains(o) && tablesOf(o).includes(tableKey(key.table))) return true;
   switch (d.op) {
     case "dropForeignKey": {
       const f = d.fk;
@@ -113,6 +121,24 @@ export function plan(changes: Change[], own: Map<Change, string | undefined>, di
 
   /** 주석으로 둔 h를 먼저 실행해야 하는 변경인지. h가 타입 바꾸기면 새 타입에 거는 외래키·CHECK가 그렇다 */
   const waits = (o: Change, h: Change): boolean => {
+    if (h.op === "dropColumn" || h.op === "addColumn" || h.op === "alterColumn") {
+      const key = keyOf(o);
+      if (key && !on(key.table, h.table)) return false;
+      // 자동 증가 컬럼이 남아 있는 동안은 새 자동 증가 컬럼을 더할 수도, 그 컬럼이 기대는 키를 지울 수도 없다
+      const loses = h.op === "dropColumn" ? h.column : h.op === "alterColumn" && !h.to.increment ? h.from : undefined;
+      if (loses?.increment && dialect.oneIncrement && gains(o) !== undefined && tablesOf(o).includes(tableKey(h.table))) return true;
+      if (loses?.increment && dialect.incrementNeedsKey && o.op.startsWith("drop") && key?.columns[0] === loses.name) return true;
+      if (h.op === "alterColumn" && dialect.incrementNeedsKey && gains(h) !== undefined && o.op.startsWith("add") && key?.columns[0] === h.to.name) return true;
+      if (h.op === "dropColumn") return false;
+      if (h.op === "addColumn") {
+        const name = h.column.name;
+        if (o.op === "addForeignKey") return (on(o.fk.table, h.table) && o.fk.columns.includes(name)) || (on(o.fk.refTable, h.table) && o.fk.refColumns.includes(name));
+        if (o.op === "addIndex") return indexUses(o.index, name);
+        if (o.op === "addCheck") return on(o.table, h.table) && mentions(o.check.expression, name);
+        if (o.op === "replaceUnnamedChecks") return on(o.table, h.table) && o.to.some((x) => mentions(x.expression, name));
+        return o.op === "addPrimaryKey" && o.columns.includes(name);
+      }
+    }
     if (h.op !== "alterColumn") return blocks(h, o, dialect);
     const d = dropOf.get(o);
     if (d?.optional) return d.op === "dropForeignKey" && blocks(d, h, dialect);

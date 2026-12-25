@@ -1,7 +1,7 @@
 // PostgreSQL. 타입 표기와 자동 증가는 @dbml/core의 PostgresExporter와 같게 쓴다 (DESIGN 26.4 "방언별 표기").
 import type { Change } from "../diff.ts";
 import type { ColumnSnap, EnumSnap, ForeignKeySnap, IndexSnap, TableId, TableSnap } from "../snapshot.ts";
-import { changedParts, columnText, defaultSql, narrows, quoteString, showsSchema, type Ctx, type Dialect, type Rendered, type Stmt } from "./dialect.ts";
+import { changedParts, columnText, defaultSql, narrows, quoteString, showsSchema, type Ctx, type Dialect, type Rendered, type Stmt, type Warning } from "./dialect.ts";
 import { lossOf } from "./loss.ts";
 
 // 대소문자를 가리지 않는 타입 이름. PostgresExporter가 따옴표 없이 쓰는 이름에 별칭과 흔한 확장의 타입을 더했다
@@ -60,6 +60,10 @@ export function pgType(type: string, schema: string | null | undefined, isEnum: 
 const baseType = (c: ColumnSnap) => pgType(c.type, c.typeSchema, c.enum !== undefined);
 
 const INTEGERS = ["smallint", "int2", "smallserial", "serial2", "int", "integer", "int4", "serial", "serial4", "bigint", "int8", "bigserial", "serial8"];
+/** serial은 진짜 타입이 아니라 '정수 컬럼 + 시퀀스 기본값'이다. ALTER COLUMN TYPE에는 정수 이름만 쓸 수 있다 */
+const SERIALS: Record<string, string> = { smallserial: "smallint", serial2: "smallint", serial: "integer", serial4: "integer", bigserial: "bigint", serial8: "bigint" };
+const isSerial = (c: ColumnSnap) => c.type.toLowerCase() in SERIALS;
+const plain = (c: ColumnSnap): ColumnSnap => ({ ...c, type: SERIALS[c.type.toLowerCase()] ?? c.type });
 /** 외래키로 잇고 CHECK에서 견줄 수 있는 타입의 무리. 정수끼리, 글자끼리는 크기가 달라도 된다 */
 function family(c: ColumnSnap) {
   const type = withoutSize(baseType(c)).toLowerCase();
@@ -84,7 +88,7 @@ function usingCast(from: ColumnSnap, to: ColumnSnap) {
   if (withoutSize(baseType(from)).toLowerCase() === bare.toLowerCase()) return "";
   const [head, array] = splitArray(bare);
   const cast = ["char", "character", "bpchar", "nchar", "national character"].includes(head) ? "text" : cutsBits(from, to) ? target : head === "bit" ? `varbit${array}` : bare;
-  return ` USING ${q(to.name)}::${cast}`;
+  return ` USING ${q(to.name)}${from.enum && to.enum ? "::text" : ""}::${cast}`; // enum끼리는 바로 캐스트하지 못한다
 }
 
 function typeSql(c: ColumnSnap) {
@@ -109,7 +113,13 @@ function createIndex(t: TableId, i: IndexSnap, ctx: Ctx): Stmt {
 
 /** 이름 없는 유니크·인덱스는 컬럼으로 카탈로그에서 찾는다. 유니크는 제약일 수도(컬럼 unique) 인덱스일 수도 있다 */
 function dropIndex(t: TableId, i: IndexSnap, ctx: Ctx): Rendered {
-  if (i.name) return { stmts: [{ step: 2, sql: `DROP INDEX ${showsSchema(t, ctx) ? q(t.schema) + "." : ""}${q(i.name)};` }] };
+  if (i.name) {
+    const drop = `DROP INDEX ${showsSchema(t, ctx) ? q(t.schema) + "." : ""}${q(i.name)};`;
+    if (!i.unique) return { stmts: [{ step: 2, sql: drop }] };
+    // DB에서 가져온 이름 있는 유니크는 제약일 수 있다. 제약이 쓰는 인덱스는 DROP INDEX로 지우지 못한다
+    const constraint = `SELECT 1 FROM pg_constraint WHERE conrelid = ${regclass(t, ctx)} AND contype = 'u' AND conname = ${quoteString(i.name)}`;
+    return { stmts: [{ step: 2, sql: doBlock(`BEGIN\n  IF EXISTS (${constraint}) THEN ALTER TABLE ${table(t, ctx)} DROP CONSTRAINT ${q(i.name)};\n  ELSE ${drop} END IF;\nEND`) }] };
+  }
   if (i.columns.some((c) => c.expression)) return { stmts: [], unsupported: `${columnText(t, "")}의 이름 없는 식 인덱스(${indexColumns(i)})는 찾아 지울 수 없습니다. DBML에서 인덱스에 이름을 붙이세요` };
   const cols = i.columns.map((c) => c.value);
   const am = i.type ? `JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_am am ON am.oid = ic.relam AND am.amname = ${quoteString(i.type)}` : "";
@@ -176,20 +186,37 @@ function alterColumn(t: TableId, from: ColumnSnap, to: ColumnSnap, ctx: Ctx): Re
   const p = changedParts(from, to);
   const alter = (what: string): Stmt => ({ step: 6, sql: `ALTER TABLE ${table(t, ctx)} ALTER COLUMN ${q(to.name)} ${what};` });
   const stmts: Stmt[] = [];
-  if (p.increment && !to.increment) {
-    if (!IDENTITY_TYPES.has(incrementType(from.type))) return { stmts: [], unsupported: `${columnText(t, to.name)}의 SERIAL 자동 증가는 떼지 않습니다` };
-    stmts.push(alter("DROP IDENTITY"));
+  const warnings: Warning[] = [];
+  const name = columnText(t, to.name);
+  const unsupported = (text: string) => warnings.push({ key: `unsupported:${name}:${text}`, kind: "unsupported", text });
+  // 자동 증가를 못 바꿔도 같은 컬럼의 나머지 변경은 낸다. 말없이 빠지면 외래키 양쪽의 타입이 달라진다
+  const identity = (c: ColumnSnap) => c.increment && IDENTITY_TYPES.has(incrementType(c.type));
+  const serial = (c: ColumnSnap) => isSerial(c) || (c.increment && !identity(c));
+  if (identity(from) && !identity(to)) stmts.push(alter("DROP IDENTITY"));
+  if (serial(from) && !serial(to)) unsupported(`${name}의 SERIAL 자동 증가는 떼지 않습니다`);
+  const sequence = `pg_get_serial_sequence(${quoteString(table(t, ctx))}, ${quoteString(to.name)})`;
+  if (p.type && baseType(plain(from)).toLowerCase() !== baseType(plain(to)).toLowerCase()) {
+    const using = usingCast(plain(from), plain(to));
+    // 옛 기본값은 새 타입으로 바뀌지 않을 수 있다. 문서의 순서대로 지우고, 바꾸고, 다시 건다
+    if (from.default && (using || !to.default)) stmts.push(alter("DROP DEFAULT"));
+    stmts.push(alter(`TYPE ${baseType(plain(to))}${using}`));
+    if (serial(from) && serial(to)) stmts.push({ step: 6, sql: doBlock(`BEGIN\n  EXECUTE format('ALTER SEQUENCE %s AS ${baseType(plain(to))}', ${sequence});\nEND`) });
+    if (to.default && (p.default || using)) stmts.push(alter(`SET${defaultSql(to)}`));
+  } else if (p.default) {
+    const missing = to.default?.type === "string" && from.enum && to.enum && narrows(from.enum.values, to.enum.values) && !from.enum.values.includes(to.default.value);
+    if (missing) unsupported(`enum에 새 값을 더하지 않으므로 ${name}의 기본값 ${quoteString(to.default!.value)}도 걸지 않습니다`);
+    else stmts.push(alter(to.default ? `SET${defaultSql(to)}` : "DROP DEFAULT"));
   }
-  if (p.default && from.default && !to.default) stmts.push(alter("DROP DEFAULT"));
-  if (p.type) stmts.push(alter(`TYPE ${baseType(to)}${usingCast(from, to)}`));
-  if (p.default && to.default) stmts.push(alter(`SET${defaultSql(to)}`));
   if (p.notNull) stmts.push(alter(to.notNull ? "SET NOT NULL" : "DROP NOT NULL"));
-  if (p.increment && to.increment) {
-    if (!IDENTITY_TYPES.has(incrementType(to.type))) return { stmts: [], unsupported: `${columnText(t, to.name)}를 SERIAL로 바꾸지 않습니다. int·bigint·smallint만 자동 증가로 바꿉니다` };
+  if (serial(to) && !serial(from)) unsupported(`${name}를 SERIAL로 바꾸지 않습니다. int·bigint·smallint만 자동 증가로 바꿉니다`);
+  if (identity(to) && !identity(from) && !serial(from)) {
     stmts.push(alter("ADD GENERATED BY DEFAULT AS IDENTITY"));
+    // 번호는 1부터 시작한다. 있는 행의 다음 번호로 맞추지 않으면 다음 INSERT가 중복 키로 실패한다
+    stmts.push({ step: 6, sql: `SELECT setval(${sequence}, GREATEST(COALESCE((SELECT MAX(${q(to.name)}) FROM ${table(t, ctx)}), 0), 0) + 1, false);` });
+    warnings.push({ key: `risk-identity:${name}`, kind: "risk", text: `${name}에 자동 증가를 더합니다. DB의 컬럼에 nextval 기본값이 이미 있으면 실패합니다. 그러면 이미 자동 증가하는 컬럼이니 이 문을 빼세요` });
   }
   if (p.note) stmts.push(columnComment(t, to, ctx));
-  return { stmts };
+  return { stmts, warnings };
 }
 
 function alterEnum(from: EnumSnap, to: EnumSnap, ctx: Ctx): Rendered {
@@ -212,7 +239,7 @@ export const postgres: Dialect = {
   blocksAlter: (constraint, from, to) => constraint !== "key" && family(from) !== family(to),
   namesPerSchema: ["index"],
   transaction:
-    "트랜잭션으로 감싸지 않았습니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. enum 값을 더하지 않는 마이그레이션이면 BEGIN·COMMIT으로 감싸 실행할 수 있습니다",
+    "트랜잭션으로 감싸지 않았습니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. enum 값을 더하지 않는 마이그레이션이면 BEGIN·COMMIT으로 감싸 실행할 수 있습니다. 인덱스 만들기와 타입 바꾸기는 끝날 때까지 그 표의 쓰기를 막습니다. 큰 표에는 CREATE INDEX CONCURRENTLY를 쓰세요(트랜잭션 밖에서만 됩니다)",
   render(c: Change, ctx: Ctx): Rendered {
     switch (c.op) {
       case "createSchema":

@@ -1,11 +1,11 @@
 // 변경 목록을 방언의 SQL 문서로 쓴다 (DESIGN 26.4 "출력 순서"). 머리말, 번호 붙인 경고, 단계별 본문 순서다.
 import type { Change, RenameHint } from "../diff.ts";
-import type { SchemaSnap } from "../snapshot.ts";
-import { changedParts, columnText, constraintText, dropKey, riskTypeKey, tableText, type Ctx, type Dialect, type Stmt, type Warning } from "./dialect.ts";
+import { tableKey, type SchemaSnap, type TableId } from "../snapshot.ts";
+import { changedParts, columnText, constraintText, dropKey, riskTypeKey, tableText, type Ctx, type Dialect, type Placed, type Stmt, type Warning } from "./dialect.ts";
 import { mssql } from "./mssql.ts";
 import { mysql } from "./mysql.ts";
 import { oracle } from "./oracle.ts";
-import { plan } from "./plan.ts";
+import { gains, plan } from "./plan.ts";
 import { postgres } from "./postgres.ts";
 
 export type SqlDialect = "postgres" | "mysql" | "mssql" | "oracle";
@@ -33,8 +33,22 @@ const KIND_ORDER: Warning["kind"][] = ["drop", "rename", "unsupported", "risk"];
 const KIND_LABEL: Record<Warning["kind"], string> = { drop: "지움", rename: "이름 바꾸기 후보", unsupported: "지원하지 않음", risk: "실패할 수 있음" };
 
 /** 방언과 무관한 경고: 지우기(주석으로 둔다)와 데이터가 있으면 실패할 수 있는 문 */
-function commonWarnings(c: Change): Warning[] {
+function commonWarnings(c: Change, ctx?: Ctx): Warning[] {
+  // 새로 만드는 표에는 행이 없고, 지웠다 그대로 다시 거는 제약은 지금 행이 이미 지킨다
+  const old = (t: TableId) => ctx?.before.tables.find((x) => tableKey(x.id) === tableKey(t));
   switch (c.op) {
+    case "addForeignKey": {
+      const { table, columns, refTable, refColumns } = c.fk;
+      const ends = (f: typeof c.fk) => JSON.stringify([tableKey(f.table), f.columns, tableKey(f.refTable), f.refColumns]);
+      if (!old(table) || ctx?.before.foreignKeys.some((f) => ends(f) === ends(c.fk))) return [];
+      const what = `${tableText(table)}(${columns.join(", ")}) → ${tableText(refTable)}(${refColumns.join(", ")})`;
+      return [{ key: `risk-fk:${what}`, kind: "risk", text: `외래키 ${what}를 겁니다. 참조할 행이 없는 값이 있으면 실패합니다` }];
+    }
+    case "addCheck":
+      if (!old(c.table) || old(c.table)!.checks.some((x) => x.expression === c.check.expression)) return [];
+      return [{ key: `risk-check:${tableText(c.table)}.${c.check.name}`, kind: "risk", text: `${tableText(c.table)}에 CHECK ${c.check.name}을 겁니다. 조건에 어긋나는 행이 있으면 실패합니다` }];
+    case "replaceUnnamedChecks":
+      return [{ key: `risk-checks:${tableText(c.table)}`, kind: "risk", text: `${tableText(c.table)}의 CHECK를 모두 지우고 DBML에 있는 것을 다시 겁니다. DBML에 이름을 적은 CHECK만 그대로 둡니다. DB에만 있던 CHECK는 사라지고, 조건에 어긋나는 행이 있으면 실패합니다` }];
     case "dropTable":
       return [{ key: dropKey(`${c.table.id.schema}.${c.table.id.name}`), kind: "drop", text: `표 ${tableText(c.table.id)}를 지웁니다. 데이터가 사라집니다` }];
     case "dropColumn":
@@ -97,7 +111,7 @@ export function migrationSql(
   ];
 
   const warnings: Warning[] = [];
-  const stmts: Stmt[] = [];
+  const placed: Placed[] = [];
   const firstStmt = new Map<string, Stmt>(); // RENAME 안내를 붙일 ADD COLUMN·CREATE TABLE
   const addWarning = (w: Warning) => {
     if (!warnings.some((x) => x.key === w.key)) warnings.push(w);
@@ -129,13 +143,18 @@ export function migrationSql(
     const lost = lossWarning(c, dialect);
     if (lost) addWarning(lost);
     r.warnings?.forEach(addWarning);
-    commonWarnings(c).forEach(addWarning);
-    // 컬럼 주석(note)은 데이터를 잃지 않으므로 늘 바꾼다
-    const rendered = r.stmts.map((s) => ({ ...s, hold: s.step === 10 ? undefined : holds.get(c) }));
+    if (r.stmts.length > 0) commonWarnings(c, ctx).forEach(addWarning);
+    // 있는 컬럼의 주석(note)은 데이터를 잃지 않으므로 늘 바꾼다
+    const rendered = r.stmts.map((s): Stmt => ({ ...s, hold: s.step === 10 && c.op !== "addColumn" ? undefined : holds.get(c) }));
+    // 옛 자동 증가 컬럼을 지운 뒤에야 더할 수 있어 함께 주석이 된 컬럼. MySQL은 combine이 한 문으로 묶는다
+    const late = c.op === "addColumn" && gains(c) !== undefined && holds.get(c) !== undefined && !dialect.combine;
+    if (late) for (const s of rendered) if (s.step === 5) s.step = 7;
     if (c.op === "addColumn" && rendered[0]) firstStmt.set(`addColumn:${c.table.schema}.${c.table.name}.${c.column.name}`, rendered[0]);
     if (c.op === "createTable" && rendered[0]) firstStmt.set(`createTable:${c.table.id.schema}.${c.table.id.name}`, rendered[0]);
-    stmts.push(...rendered);
+    placed[c.op === "dropColumn" ? "unshift" : "push"]({ change: c, stmts: rendered });
   }
+  dialect.combine?.(placed, ctx);
+  const stmts = placed.flatMap((p) => p.stmts);
 
   const finish = (lines: string[]) => {
     const text = lines.join("\n");
@@ -151,7 +170,7 @@ export function migrationSql(
     const what = h.kind === "column" ? `컬럼 ${columnText(h.table!, h.from)} → ${h.to}` : `표 ${tableText({ schema: h.table!.schema, name: h.from })} → ${h.to}`;
     addWarning({ key: `rename:${what}`, kind: "rename", text: `${what}: 이름을 바꾼 것일 수 있습니다. 그렇다면 더하기와 지우기 대신 ${sql}` });
     const target = firstStmt.get(h.kind === "column" ? `addColumn:${h.table!.schema}.${h.table!.name}.${h.to}` : `createTable:${h.table!.schema}.${h.to}`);
-    if (target) notes.set(target, `-- 이름을 바꾼 것이라면, 이 문과 7단계의 주석 처리된 지우기 대신 다음을 실행하세요: ${oneLine(sql)}`);
+    if (target) notes.set(target, `-- 이름을 바꾼 것이라면, 이 문과 7단계의 주석 처리된 지우기${h.kind === "table" ? ", 이 표의 인덱스·제약·외래키를 만드는 문" : ""} 대신 다음을 실행하세요: ${oneLine(sql)}`);
   }
 
   // 짝을 못 찾은 표는 짐작하지 않고, 이름을 바꾼 것이면 데이터가 옮겨지지 않는다는 것만 알린다

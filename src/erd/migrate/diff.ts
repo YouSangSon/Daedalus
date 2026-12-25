@@ -49,7 +49,11 @@ export interface RenameHint {
   to: string;
 }
 
-export const typeOf = (c: ColumnSnap) => `${c.typeSchema ?? ""}.${c.type}`.toLowerCase().replace(/\s+/g, " ").trim();
+/** 타입의 비교값. enum 이름은 따옴표로 감싸 만들어 대소문자가 다르면 다른 타입이다 */
+export const typeOf = (c: ColumnSnap) => {
+  const type = `${c.typeSchema ?? ""}.${c.type}`;
+  return c.enum ? type : type.toLowerCase().replace(/\s+/g, " ").trim();
+};
 const enumKey = (e: EnumSnap) => `${e.schema}.${e.name}`;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const indexId = (i: IndexSnap) => i.name ?? `${i.unique}|${i.type ?? ""}|${i.columns.map((c) => `${c.expression ? "(" + c.value + ")" : c.value}${c.desc ? " desc" : ""}`).join(",")}`;

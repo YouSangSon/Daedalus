@@ -1,5 +1,5 @@
 // 방언별 SQL 작성기가 함께 쓰는 형태 (DESIGN 26.4 "출력 순서").
-import type { Change, EnumCheck, RenameHint } from "../diff.ts";
+import { typeOf, type Change, type EnumCheck, type RenameHint } from "../diff.ts";
 import type { ColumnSnap, SchemaSnap, TableId } from "../snapshot.ts";
 
 /**
@@ -23,6 +23,11 @@ export interface Rendered {
   warnings?: Warning[];
   unsupported?: string; // 이 방언에서 ALTER로 할 수 없는 변경. 문 없이 경고만 낸다
 }
+/** 실행하거나 주석으로 두기로 정한 변경과 그 문 */
+export interface Placed {
+  change: Change;
+  stmts: Stmt[];
+}
 export interface Ctx {
   printPublic: boolean;
   before: SchemaSnap;
@@ -33,10 +38,14 @@ export interface Dialect {
   /** 제약이 걸린 채로는 컬럼을 이렇게 고치지 못하는지. key는 기본키·유니크·인덱스다. 고치는 동안 제약을 지워 둔다 (sql/plan.ts) */
   blocksAlter(constraint: "foreignKey" | "key" | "check", from: ColumnSnap, to: ColumnSnap): boolean;
   foreignKeyUsesIndex?: true; // 외래키가 기대는 인덱스를 지우지 못한다
+  oneIncrement?: true; // 표마다 자동 증가 컬럼을 하나만 받는다
+  incrementNeedsKey?: true; // 자동 증가 컬럼은 언제나 어떤 키의 첫 컬럼이어야 한다
   namesPerSchema: ("index" | "constraint")[]; // 다른 표와도 겹칠 수 없는 이름. 나머지는 표 안에서만 하나면 된다
   transaction: string; // 머리말의 트랜잭션 안내
   firstLine?: (sql: string) => string | undefined; // 결과 맨 앞, 머리말보다 먼저 둘 줄
   render(change: Change, ctx: Ctx): Rendered;
+  /** 나누어 실행하면 실패하는 문을 묶는다. 묶은 문은 stmts의 항목을 고치고 나머지를 뺀다 */
+  combine?(rendered: Placed[], ctx: Ctx): void;
   loss(from: ColumnSnap, to: ColumnSnap): string | undefined; // 타입을 바꿀 때 오류 없이 사라지는 것
   rename(hint: RenameHint, ctx: Ctx): string;
 }
@@ -56,9 +65,8 @@ export function defaultSql(c: ColumnSnap, quote: (s: string) => string = quoteSt
 
 /** alterColumn에서 바뀐 부분 */
 export function changedParts(from: ColumnSnap, to: ColumnSnap) {
-  const typeKey = (c: ColumnSnap) => `${c.typeSchema ?? ""}.${c.type}`.toLowerCase().replace(/\s+/g, " ");
   return {
-    type: typeKey(from) !== typeKey(to),
+    type: typeOf(from) !== typeOf(to),
     notNull: from.notNull !== to.notNull,
     default: JSON.stringify(from.default) !== JSON.stringify(to.default),
     increment: from.increment !== to.increment,
