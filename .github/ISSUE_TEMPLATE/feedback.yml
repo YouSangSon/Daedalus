@@ -5,6 +5,8 @@ body:
     attributes:
       value: |
         **이 글은 누구나 볼 수 있습니다.** 회사 이름, 테이블 이름, 업무 화면처럼 공개하면 안 되는 내용은 지우고 올려 주세요.
+
+        보안 문제는 여기에 적지 말고 [보안 정책](https://github.com/YouSangSon/Daedalus/security/policy)에 적힌 방법으로 비공개로 알려 주세요.
   - type: textarea
     id: message
     attributes:

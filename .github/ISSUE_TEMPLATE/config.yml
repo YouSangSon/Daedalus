@@ -1,0 +1,5 @@
+blank_issues_enabled: false # 공개된다는 안내가 있는 양식으로만 받는다
+contact_links:
+  - name: 보안 문제 알리기
+    url: https://github.com/YouSangSon/Daedalus/security/policy
+    about: 이슈는 누구나 볼 수 있습니다. 보안 문제는 여기에 적힌 방법으로 비공개로 알려 주세요.

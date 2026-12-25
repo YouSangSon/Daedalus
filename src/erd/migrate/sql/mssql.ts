@@ -3,6 +3,7 @@
 import type { Change, EnumCheck } from "../diff.ts";
 import type { ColumnSnap, ForeignKeySnap, IndexSnap, TableId, TableSnap } from "../snapshot.ts";
 import { changedParts, columnText, defaultSql, dropKey, enumNarrowing, quoteString, showsSchema, tableText, type Ctx, type Dialect, type Rendered, type Stmt } from "./dialect.ts";
+import { lossOf } from "./loss.ts";
 
 const q = (name: string) => `[${name.replace(/]/g, "]]")}]`;
 const n = (s: string) => `N${quoteString(s)}`; // 유니코드 문자열
@@ -56,12 +57,17 @@ const uniqueConstraint = (i: IndexSnap) => !i.name && i.unique && !i.columns.som
 function createIndex(t: TableId, i: IndexSnap, ctx: Ctx): Stmt {
   if (uniqueConstraint(i)) return { step: 8, sql: go(`ALTER TABLE ${table(t, ctx)} ADD UNIQUE (${indexColumns(i)});`) };
   // shortcut: 이름 없는 인덱스의 이름을 표와 컬럼으로 짓는다(내보내기는 t_index_0처럼 순번). 같은 컬럼 인덱스가 둘이면 겹친다
-  const name = i.name ?? `ix_${t.name}_${i.columns.map((c) => c.value.replace(/\W+/g, "_")).join("_")}`;
+  const name = i.name ?? `ix_${t.name}_${i.columns.map((c) => c.value.replace(/[^\p{L}\p{N}_]+/gu, "_")).join("_")}`;
   return { step: 8, sql: go(`CREATE${i.unique ? " UNIQUE" : ""} INDEX ${q(name)} ON ${table(t, ctx)} (${indexColumns(i)});`) };
 }
 
 function dropIndex(t: TableId, i: IndexSnap, ctx: Ctx): Rendered {
-  if (i.name) return { stmts: [{ step: 2, sql: go(`DROP INDEX ${q(i.name)} ON ${table(t, ctx)};`) }] };
+  if (i.name) {
+    const drop = `DROP INDEX ${q(i.name)} ON ${table(t, ctx)};`;
+    // DB에서 가져온 이름 있는 유니크는 제약일 수 있다. 제약이 쓰는 인덱스는 DROP INDEX로 지우지 못한다
+    const constraint = `SELECT 1 FROM sys.key_constraints WHERE parent_object_id = ${objectId(t, ctx)} AND name = ${n(i.name)}`;
+    return { stmts: [{ step: 2, sql: go(i.unique ? `IF EXISTS (${constraint}) ALTER TABLE ${table(t, ctx)} DROP CONSTRAINT ${q(i.name)};\nELSE ${drop}` : drop) }] };
+  }
   if (i.columns.some((c) => c.expression)) return { stmts: [], unsupported: `${tableText(t)}의 이름 없는 식 인덱스는 찾아 지울 수 없습니다. DBML에서 인덱스에 이름을 붙이세요` };
   const cols = i.columns.map((c) => c.value);
   const select =
@@ -74,7 +80,8 @@ ELSE ${execWith("DROP INDEX ", ` ON ${table(t, ctx)}`)}`;
 
 function addForeignKey(f: ForeignKeySnap, ctx: Ctx): Stmt {
   const name = f.name ? `CONSTRAINT ${q(f.name)} ` : "";
-  const actions = `${f.onDelete ? ` ON DELETE ${f.onDelete.toUpperCase()}` : ""}${f.onUpdate ? ` ON UPDATE ${f.onUpdate.toUpperCase()}` : ""}`;
+  const action = (when: string, what: string | undefined) => (what ? ` ON ${when} ${what.toUpperCase() === "RESTRICT" ? "NO ACTION" : what.toUpperCase()}` : ""); // RESTRICT가 없다
+  const actions = action("DELETE", f.onDelete) + action("UPDATE", f.onUpdate);
   return {
     step: 9,
     sql: go(`ALTER TABLE ${table(f.table, ctx)} ADD ${name}FOREIGN KEY (${f.columns.map(q).join(", ")}) REFERENCES ${table(f.refTable, ctx)} (${f.refColumns.map(q).join(", ")})${actions};`),
@@ -106,17 +113,22 @@ function createTable(t: TableSnap, ctx: Ctx): Stmt[] {
   ];
 }
 
+const retypes = (from: ColumnSnap, to: ColumnSnap) => changedParts(from, to).type && typeSql(from) !== typeSql(to);
+
 function alterColumn(t: TableId, from: ColumnSnap, to: ColumnSnap, ctx: Ctx): Rendered {
   const p = changedParts(from, to);
-  if (p.increment) return { stmts: [], unsupported: `SQL Server는 있는 컬럼 ${columnText(t, to.name)}에 IDENTITY를 더하거나 떼지 못합니다` };
-  const retype = p.type && typeSql(from) !== typeSql(to);
+  // 자동 증가는 못 바꿔도 나머지는 바꾼다. IDENTITY를 떼는 쪽은 컬럼이 여전히 IDENTITY라 기본값(오류 1754)과 NULL 허용을 바꾸지 못한다
+  const stuck = from.increment && !to.increment && (p.default || p.notNull) ? ". 이 컬럼의 기본값·NULL 허용 변경도 빠집니다" : "";
+  const text = `SQL Server는 있는 컬럼 ${columnText(t, to.name)}에 IDENTITY를 더하거나 떼지 못합니다${stuck}`;
+  if (stuck) return { ...alterColumn(t, from, { ...to, default: from.default, notNull: from.notNull }, ctx), warnings: [{ key: `unsupported:${text}`, kind: "unsupported", text }] };
+  const retype = retypes(from, to);
   const stmts: Stmt[] = [];
   // 기본값 제약이 걸린 컬럼은 타입을 바꿀 수 없어 지우고 다시 건다
   if (from.default && (p.default || retype)) stmts.push(dropDefault(t, to.name, ctx, 6));
   if (retype || p.notNull) stmts.push({ step: 6, sql: go(`ALTER TABLE ${table(t, ctx)} ALTER COLUMN ${q(to.name)} ${typeSql(to)} ${to.notNull ? "NOT NULL" : "NULL"};`) });
   if (to.default && (p.default || (retype && from.default))) stmts.push(addDefault(t, to, ctx));
   if (p.note) stmts.push(...description(t, ctx, to.name, from.note, to.note));
-  return { stmts };
+  return { stmts, ...(p.increment && { warnings: [{ key: `unsupported:${text}`, kind: "unsupported", text }] }) };
 }
 
 /** 이름 없는 CHECK와 enum CHECK를 모두 지우고 지금 것을 다시 건다. 이름 있는 CHECK(keep)는 남긴다 */
@@ -135,7 +147,9 @@ IF @sql IS NOT NULL EXEC (@sql);`),
 
 export const mssql: Dialect = {
   label: "SQL Server",
-  keysBlockAlterColumn: true,
+  blocksAlter: (_, from, to) => retypes(from, to) || from.notNull !== to.notNull,
+  oneIncrement: true,
+  namesPerSchema: ["constraint"],
   transaction: "트랜잭션으로 감싸지 않았습니다. 중간에 멈추면 앞의 문은 이미 적용되어 있습니다. GO는 sqlcmd·SSMS의 배치 구분자입니다",
   render(c: Change, ctx: Ctx): Rendered {
     switch (c.op) {
@@ -208,6 +222,7 @@ ALTER TABLE ${table(t, ctx)} DROP COLUMN ${q(c.column.name)};`),
         return { stmts: [] };
     }
   },
+  loss: (from, to) => lossOf("mssql", typeSql(from), typeSql(to)),
   rename(h, ctx) {
     const from = table({ schema: h.table!.schema, name: h.from }, ctx);
     return h.kind === "column" ? `EXEC sp_rename ${n(`${table(h.table!, ctx)}.${q(h.from)}`)}, ${n(h.to)}, N'COLUMN';` : `EXEC sp_rename ${n(from)}, ${n(h.to)};`;

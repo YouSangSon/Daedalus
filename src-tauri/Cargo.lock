@@ -675,6 +675,7 @@ dependencies = [
 name = "daedalus"
 version = "0.1.6"
 dependencies = [
+ "libc",
  "objc2-foundation",
  "percent-encoding",
  "same-file",
@@ -685,7 +686,9 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
  "time",
+ "webview2-com",
  "windows-sys 0.61.2",
+ "windows-version",
 ]
 
 [[package]]

@@ -39,11 +39,12 @@ export function MigrationDialog(props: {
     );
   }, [path]);
 
-  // 기본 기준은 마지막 커밋이다. Git을 쓸 수 없으면 첫 번째 다른 .dbml을 고른다.
+  // 기본 기준은 마지막 커밋이다. Git을 쓰지 않는 폴더면 첫 번째 다른 .dbml을 고른다.
+  // Git 기록을 읽다 실패했으면 고르지 않는다. 엉뚱한 파일과 비교한 SQL을 받게 된다
   useEffect(() => {
     if (base || !log) return;
     if (log.status === "ok" && log.commits.length > 0) setBase({ kind: "git", hash: log.commits[0].hash, label: commitLabel(log.commits[0]) });
-    else if (others?.length) setBase({ kind: "file", path: others[0] });
+    else if (log.status !== "error" && others?.length) setBase({ kind: "file", path: others[0] });
   }, [base, log, others]);
 
   useEffect(() => {

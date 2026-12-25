@@ -404,7 +404,10 @@ export default function App() {
       setNotice(`SQL을 읽지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     }
-    return createDoc("erd", name, dbml);
+    if (!(await createDoc("erd", name, dbml))) return false;
+    const lost = /^\/\/ (.+)/.exec(dbml)?.[1]; // 담지 못한 것이 있으면 문서 첫머리에 적혀 있다 (sqlImport.ts)
+    if (lost) setNotice(`${lost} 목록은 새 문서 첫머리에 적어 두었습니다.`);
+    return true;
   }
 
   // 닫힌 탭을 가리키면 마지막 탭을, 남은 탭이 없으면 평면도를 보여 준다.
