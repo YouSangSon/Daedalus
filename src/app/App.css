@@ -41,8 +41,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .kind-board { color: var(--board); }
 .kind-drawio { color: var(--drawio); }
 
-.welcome { height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: var(--ground); }
-.welcome .banner { position: absolute; inset: 0 0 auto; }
+.welcome { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: var(--ground); }
 .welcome h1 { margin: 0; font-size: 32px; }
 .welcome p { margin: 0; color: var(--soft); }
 .welcome ul { display: flex; gap: 22px; margin: 0; padding: 0; list-style: none; }
@@ -147,8 +146,11 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .compare ins { background: light-dark(#e3f5e8, #1d4130); color: var(--good); }
 .diff-key > * { padding: 1px 8px; border-radius: 4px; }
 .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.notices { flex: none; max-height: 40vh; overflow: auto; }
 .notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--caution-film); border-bottom: 1px solid var(--caution-line); padding: 6px 12px; }
-.notice button { border: none; background: none; }
+.notice.error { background: var(--bad-film); border-color: var(--bad-line); }
+.notice span { min-width: 0; overflow-wrap: anywhere; }
+.notice button { flex: none; border: none; background: none; }
 .tabs { display: flex; height: 34px; border-bottom: 1px solid var(--line); background: var(--film); flex: none; }
 .tabs-list { flex: 1; min-width: 0; display: flex; overflow-x: auto; }
 .tabs-sidebar { flex: none; display: flex; align-items: center; width: 34px; padding: 0 9px; border: none; border-right: 1px solid var(--line); border-radius: 0; background: none; color: var(--soft); }
@@ -159,6 +161,9 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .tab-title, .tab-title:hover { height: 100%; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 0; background: none; white-space: nowrap; }
 .tab button:focus-visible { outline-offset: -2px; }
 .tab-close { width: 24px; height: 24px; padding: 4px; background: none; color: var(--soft); }
+.tab-unsaved { padding: 0 6px; border-radius: 4px; background: var(--bad-film); color: var(--bad); font-size: 12px; font-weight: 600; }
+.save-state { flex: none; align-self: center; min-width: 72px; padding: 0 12px; text-align: right; color: var(--soft); font-size: 12px; white-space: nowrap; }
+.save-state.stopped { color: var(--bad); font-weight: 600; }
 .tab-panel { flex: 1; min-height: 0; display: flex; }
 /* 이름을 바꾸다 편집기를 누르면 그 클릭은 이름만 적용한다. 편집기가 새로 떠서 그리던 것이 사라지기 때문이다 */
 .layout:has(.rename input:focus) .tab-panel::after { content: ""; position: absolute; inset: 0; z-index: 20; }

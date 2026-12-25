@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { baseName, kindOf } from "./fileOps";
 import { Icon } from "./icons";
 import { KEYS } from "./shortcuts";
@@ -6,13 +6,15 @@ import { KEYS } from "./shortcuts";
 interface Props {
   tabs: string[];
   active: string | null; // null: 평면도
+  unsaved: string[]; // 저장이 멈춘 탭
   sidebar: boolean;
   onSidebar(): void;
   onSelect(path: string | null): void;
   onClose(path: string): void;
+  children?: ReactNode; // 탭 줄의 오른쪽 끝
 }
 
-export function Tabs({ tabs, active, sidebar, onSidebar, onSelect, onClose }: Props) {
+export function Tabs({ tabs, active, unsaved, sidebar, onSidebar, onSelect, onClose, children }: Props) {
   // 탭이 많으면 고른 탭이 줄 밖에 있을 수 있다
   const shown = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -42,6 +44,7 @@ export function Tabs({ tabs, active, sidebar, onSidebar, onSelect, onClose }: Pr
             <button className="tab-title" role="tab" aria-selected={path === active} title={path} onClick={() => onSelect(path)}>
               <Icon name={kindOf(path)} className={`kind-${kindOf(path)}`} />
               {baseName(path)}
+              {unsaved.includes(path) && <small className="tab-unsaved">저장 안 됨</small>}
             </button>
             <button className="tab-close" aria-label={`${path} 닫기`} title={path === active ? `닫기 (${KEYS.close})` : "닫기"} onClick={() => onClose(path)}>
               <Icon name="close" />
@@ -49,6 +52,7 @@ export function Tabs({ tabs, active, sidebar, onSidebar, onSelect, onClose }: Pr
           </div>
         ))}
       </div>
+      {children}
     </nav>
   );
 }
