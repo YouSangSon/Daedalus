@@ -436,6 +436,10 @@ describe("조용히 빠지거나 DB가 거부하던 변경", () => {
     const sql = live(sqlFrom(t("id serial [pk]"), t("id bigserial [pk]"), "postgres"));
     expect(sql).toContain('ALTER COLUMN "id" TYPE bigint ');
     expect(sql).toMatch(/ALTER SEQUENCE %s AS bigint/);
+    // 타입에 적은 글자가 EXECUTE 문자열을 끊고 나가지 않는다
+    const odd = sqlFrom(t("id serial [pk]"), t(`id "x', 'y'); DROP TABLE t; --" [pk, increment]`), "postgres");
+    expect(odd).not.toContain("ALTER SEQUENCE");
+    for (const l of live(odd).split("\n").filter((l) => l.includes("DROP TABLE"))) expect(l).toContain(`"x', 'y'); DROP TABLE t; --"`);
   });
 
   it("PostgreSQL: 더하지 못한 enum 값을 기본값으로 걸지 않는다", () => {

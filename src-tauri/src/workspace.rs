@@ -73,7 +73,7 @@ const SKIP_DIRS: [&str; 1] = ["node_modules"];
 const MAX_DEPTH: usize = 8;
 const MB: u64 = 1024 * 1024;
 /// 문서 하나의 상한. 실수로 이름이 같은 큰 파일을 열어 메모리를 다 쓰거나 화면이 멈추지 않게 한다.
-const MAX_DOC_BYTES: u64 = 50 * MB;
+const MAX_DOC_BYTES: u64 = 200 * MB;
 
 /// 화면과 주고받는 경로는 어느 운영체제에서나 `/`로 나눈다.
 pub(crate) fn rel_text(rel: &Path) -> String {
@@ -282,6 +282,15 @@ fn is_read_only(path: &Path) -> bool {
 /// `may_replace`는 rename 직전마다 부른다. false면 원본을 그대로 두고 None을 돌려준다.
 pub(crate) fn write_atomic(path: &Path, content: impl AsRef<[u8]>, may_replace: impl Fn() -> io::Result<bool>) -> io::Result<Option<String>> {
     write_atomic_with(path, content.as_ref(), may_replace, fs::File::sync_all)
+}
+
+/// 작업 폴더 밖에 내보낸다. 있던 파일은 다 쓴 뒤에 바꿔 넣어, 디스크가 차도 옛 내용이 남는다.
+pub(crate) fn write_export(path: &Path, content: &[u8]) -> io::Result<()> {
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()); // 링크를 골랐으면 가리키는 파일을 바꾼다
+    if is_read_only(&path) {
+        return Err(io::Error::other("읽기 전용 파일입니다. 다른 이름으로 저장해 주세요"));
+    }
+    write_atomic(&path, content, || Ok(true)).map(drop)
 }
 
 /// `full_sync`은 실패를 흉내 내는 시험만 바꾼다.
@@ -779,12 +788,15 @@ pub(crate) async fn on_disk<T: Send + 'static>(work: impl FnOnce() -> Result<T, 
 }
 
 #[tauri::command]
-pub async fn restore_workspace(app: AppHandle, state: State<'_, WorkspaceState>) -> Result<Option<Workspace>, String> {
-    let Some(root) = remembered_at(&settings_path(&app)?) else { return Ok(None) };
-    ensure_root(&root)?;
-    let workspace = to_workspace(&root);
-    set_root(&state, root)?;
-    Ok(Some(workspace))
+pub async fn restore_workspace(app: AppHandle) -> Result<Option<Workspace>, String> {
+    on_disk(move || {
+        let Some(root) = remembered_at(&settings_path(&app)?) else { return Ok(None) };
+        ensure_root(&root)?;
+        let workspace = to_workspace(&root);
+        set_root(&app.state::<WorkspaceState>(), root)?;
+        Ok(Some(workspace))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1160,6 +1172,22 @@ pub(crate) mod tests {
     #[cfg(unix)]
     const TMP_FOR_A: &str = ".a.dbml.daedalus-tmp";
 
+    #[cfg(unix)]
+    #[test]
+    fn an_export_that_fails_keeps_the_file_it_would_replace() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root();
+        write(&root, "old.png", "old");
+        std::os::unix::fs::symlink(root.join("old.png"), root.join("link.png")).unwrap();
+        write_export(&root.join("link.png"), b"new").unwrap();
+        write_export(&root.join("fresh.png"), b"new").unwrap();
+        assert_eq!(fs::read_to_string(root.join("old.png")).unwrap(), "new");
+        assert!(root.join("link.png").is_symlink());
+        fs::set_permissions(root.join("old.png"), fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(write_export(&root.join("old.png"), b"newer").unwrap_err().to_string().starts_with("읽기 전용"));
+        assert_eq!(fs::read_to_string(root.join("old.png")).unwrap(), "new");
+    }
+
     #[test]
     fn a_read_only_file_opens_but_is_never_replaced() {
         let root = temp_root();
@@ -1376,7 +1404,7 @@ pub(crate) mod tests {
         let file = fs::File::create(root.join("big.excalidraw")).unwrap();
         file.set_len(MAX_DOC_BYTES + 1).unwrap();
         let error = read_doc_at(&root, "big.excalidraw").unwrap_err();
-        assert!(error.contains("(51MB)") && error.contains("50MB"), "{error}");
+        assert!(error.contains("(201MB)") && error.contains("200MB"), "{error}");
         file.set_len(MAX_DOC_BYTES).unwrap();
         assert_eq!(read_doc_at(&root, "big.excalidraw").unwrap().unwrap().text.len() as u64, MAX_DOC_BYTES);
         assert!(save_doc_at(&root, "new.excalidraw", vec![b' '; MAX_DOC_BYTES as usize + 1], None).unwrap_err().contains("너무 큽니다"));

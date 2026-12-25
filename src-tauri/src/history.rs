@@ -4,7 +4,7 @@
 //! 코딩 에이전트의 저장(mcp/server.mjs의 keepVersion)도 같은 자리에 같은 모양으로 남긴다.
 
 use crate::drafts::{create_private_dir, place_of};
-use crate::workspace::{current_root, open_root, read_bytes_at, read_doc_at, resolve, save_doc_at, SaveResult, WorkspaceState, LAYOUT};
+use crate::workspace::{current_root, on_disk, open_root, read_bytes_at, read_doc_at, resolve, save_doc_at, SaveResult, WorkspaceState, LAYOUT};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -326,18 +326,21 @@ pub fn clean_up(app: &AppHandle) {
 
 #[tauri::command]
 pub async fn list_versions(app: AppHandle, state: State<'_, WorkspaceState>, path: String) -> Result<Vec<Version>, String> {
-    list_at(&history_dir(&app)?, &current_root(&state)?, &path)
+    let root = current_root(&state)?;
+    on_disk(move || list_at(&history_dir(&app)?, &root, &path)).await
 }
 
 #[tauri::command]
 pub async fn read_version(app: AppHandle, state: State<'_, WorkspaceState>, path: String, at: u64) -> Result<String, String> {
-    read_at(&history_dir(&app)?, &current_root(&state)?, &path, at)
+    let root = current_root(&state)?;
+    on_disk(move || read_at(&history_dir(&app)?, &root, &path, at)).await
 }
 
 #[tauri::command]
 pub async fn keep_version(app: AppHandle, state: State<'_, WorkspaceState>, path: String, text: String, layout: Option<String>) -> Result<(), String> {
     let shown = Content { doc: text.into_bytes(), layout: layout.map(String::into_bytes) };
-    keep_shown_at(&history_dir(&app)?, &current_root(&state)?, &path, &shown, now())
+    let root = current_root(&state)?;
+    on_disk(move || keep_shown_at(&history_dir(&app)?, &root, &path, &shown, now())).await
 }
 
 /// 문서 하나의 이전 버전을 지운다. 경로가 없으면 모든 작업 폴더의 것을 지운다.
@@ -355,9 +358,13 @@ pub async fn clear_versions(app: AppHandle, state: State<'_, WorkspaceState>, pa
 
 /// 앱 안의 저장과 줄을 세운다.
 #[tauri::command]
-pub async fn restore_version(app: AppHandle, state: State<'_, WorkspaceState>, path: String, at: u64) -> Result<(), String> {
-    let guard = open_root(&state)?;
-    restore_at(&history_dir(&app)?, guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?, &path, at, now())
+pub async fn restore_version(app: AppHandle, path: String, at: u64) -> Result<(), String> {
+    on_disk(move || {
+        let state = app.state::<WorkspaceState>();
+        let guard = open_root(&state)?;
+        restore_at(&history_dir(&app)?, guard.as_ref().ok_or("작업 폴더가 열려 있지 않습니다")?, &path, at, now())
+    })
+    .await
 }
 
 #[cfg(test)]

@@ -200,7 +200,8 @@ function alterColumn(t: TableId, from: ColumnSnap, to: ColumnSnap, ctx: Ctx): Re
     // 옛 기본값은 새 타입으로 바뀌지 않을 수 있다. 문서의 순서대로 지우고, 바꾸고, 다시 건다
     if (from.default && (using || !to.default)) stmts.push(alter("DROP DEFAULT"));
     stmts.push(alter(`TYPE ${baseType(plain(to))}${using}`));
-    if (serial(from) && serial(to)) stmts.push({ step: 6, sql: doBlock(`BEGIN\n  EXECUTE format('ALTER SEQUENCE %s AS ${baseType(plain(to))}', ${sequence});\nEND`) });
+    const int = SERIALS[to.type.toLowerCase()]; // DBML의 타입 글자는 문자열 안에 그대로 넣지 않는다
+    if (serial(from) && int) stmts.push({ step: 6, sql: doBlock(`BEGIN\n  EXECUTE format('ALTER SEQUENCE %s AS ${int}', ${sequence});\nEND`) });
     if (to.default && (p.default || using)) stmts.push(alter(`SET${defaultSql(to)}`));
   } else if (p.default) {
     const missing = to.default?.type === "string" && from.enum && to.enum && narrows(from.enum.values, to.enum.values) && !from.enum.values.includes(to.default.value);
