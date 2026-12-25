@@ -136,6 +136,12 @@ fn open_feedback_page(app: AppHandle) -> Result<(), String> {
     ))
 }
 
+/// 관리자가 새 버전 확인을 껐는지. 화면이 스스로 묻지 않는다.
+#[tauri::command]
+fn update_check_disabled() -> bool {
+    std::env::var("DAEDALUS_DISABLE_UPDATE_CHECK").is_ok_and(|value| value == "1")
+}
+
 /// 앱과 함께 설치된 파일의 경로.
 fn resource(app: &AppHandle, name: &str) -> Result<String, String> {
     let path = app.path().resolve(name, tauri::path::BaseDirectory::Resource).map_err(|e| e.to_string())?;
@@ -331,6 +337,8 @@ pub fn run() {
             mcp_server_path,
             open_licenses,
             log::last_run_crashed,
+            log::versions,
+            update_check_disabled,
             log::log_error,
             log::open_log,
             quit,

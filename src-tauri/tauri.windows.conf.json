@@ -6,6 +6,8 @@
         "title": "Daedalus",
         "width": 1280,
         "height": 820,
+        "minWidth": 640,
+        "minHeight": 420,
         "dragDropEnabled": false
       }
     ]

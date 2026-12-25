@@ -1,5 +1,7 @@
 // 앱 단축키. Mac은 ⌘, Windows는 Ctrl을 쓴다. 편집기(CodeMirror, Excalidraw, draw.io)가 쓰는 키와 겹치지 않게 골랐다 (DESIGN 34).
-export type Command = "new" | "find" | "save" | "close" | "quit" | "next" | "previous" | "sidebar" | `tab${number}`;
+import type { ZoomStep } from "./zoom";
+
+export type Command = "new" | "find" | "save" | "close" | "quit" | "next" | "previous" | "sidebar" | ZoomStep | `tab${number}`;
 
 export const IS_MAC = navigator.platform.startsWith("Mac");
 
@@ -14,7 +16,12 @@ const letterOf = (e: Key) => (/^[a-z]$/i.test(e.key) ? e.key : e.code.replace(/^
 export function commandOf(e: Key, mac = IS_MAC): Command | null {
   if (e.altKey) return null; // Windows의 AltGr은 Ctrl+Alt로 온다
   if (e.key === "Tab") return e.ctrlKey && !e.metaKey ? (e.shiftKey ? "previous" : "next") : null;
-  if (e.shiftKey || !withCommandKey(e, mac)) return null;
+  if (!withCommandKey(e, mac)) return null;
+  // 자판에 따라 +가 Shift와 함께 온다
+  if (e.key === "+" || e.code === "Equal" || e.code === "NumpadAdd") return "zoomIn";
+  if (e.shiftKey) return null;
+  if (e.key === "-") return "zoomOut";
+  if (e.key === "0") return "zoomReset";
   // 프랑스 자판은 숫자 줄이 글자라 자리로 본다. 숫자패드는 NumLock을 끄면 화살표가 되므로 글자로 본다
   const digit = /^Digit([1-9])$/.exec(e.code)?.[1] ?? /^[1-9]$/.exec(e.key)?.[0];
   if (digit) return `tab${Number(digit)}`;
@@ -54,6 +61,7 @@ export const keysFor = (mac: boolean) => ({
   findTable: mac ? "⌘F" : "Ctrl+F",
   rename: "F2",
   trash: mac ? "⌘⌫" : "Delete",
+  zoom: mac ? "⌘+  ⌘-  ⌘0" : "Ctrl++  Ctrl+-  Ctrl+0",
   quit: mac ? "⌘Q" : "Ctrl+Q",
 });
 export const KEYS = keysFor(IS_MAC);
@@ -82,10 +90,11 @@ export function listenShortcuts(target: Window) {
     (e) => {
       const command = commandOf(e);
       if (!command) return;
+      if (command.startsWith("zoom") && document.activeElement?.closest(".excalidraw, iframe")) return; // 그림 편집기는 같은 키로 그림을 확대한다
       // 할 일이 없어도 막는다. 두면 Windows의 WebView가 인쇄나 페이지 저장 창을 띄운다
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (command !== "quit" && document.querySelector(".modal-backdrop, .menu-backdrop")) return; // 뒤의 화면을 바꾸지 않는다
+      if (command !== "quit" && !command.startsWith("zoom") && document.querySelector(".modal-backdrop, .menu-backdrop")) return; // 뒤의 화면을 바꾸지 않는다
       if (e.repeat && command !== "next" && command !== "previous") return; // 누르고 있어도 탭을 줄줄이 닫지 않는다
       [...listeners].forEach((run) => run(command)); // 부르는 동안 App이 다시 등록한다. Set을 그대로 돌면 새로 든 것까지 불러 끝나지 않는다
     },

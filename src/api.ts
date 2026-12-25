@@ -14,6 +14,7 @@ export interface DocEntry {
 export interface Listing {
   docs: DocEntry[];
   folders: string[]; // 문서가 든 폴더와 빈 폴더 (DESIGN 26.1)
+  skipped: string[]; // 권한이 없는 등으로 읽지 못한 폴더
 }
 export interface FolderContents {
   docs: number;
@@ -23,6 +24,7 @@ export interface FolderContents {
 export interface DocSnapshot {
   text: string;
   version: string;
+  readOnly?: boolean; // 쓸 수 없는 파일. 고쳐도 저장되지 않는다
 }
 export interface ImportedFile {
   name: string; // 확장자를 뺀 파일 이름
@@ -86,6 +88,11 @@ export const api = {
   openFeedbackPage: () => invoke<void>("open_feedback_page"),
   openLicenses: () => invoke<void>("open_licenses"),
   openLog: () => invoke<void>("open_log"),
+  /** 관리자가 환경 변수로 새 버전 확인을 껐는지 */
+  updateCheckDisabled: () => invoke<boolean>("update_check_disabled"),
+  lastRunCrashed: () => invoke<boolean>("last_run_crashed"),
+  /** 앱, 운영체제, 웹뷰의 버전 */
+  versions: () => invoke<string>("versions"),
   logError: (message: string) => invoke<void>("log_error", { message }),
   quit: () => invoke<void>("quit"),
   cancelQuit: () => invoke<void>("cancel_quit"),

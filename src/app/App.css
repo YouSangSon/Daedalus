@@ -3,7 +3,7 @@
   font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   font-size: 14px;
   color-scheme: light dark;
-  --ink: light-dark(#16243a, #e3ecf8); --soft: light-dark(#5b6b80, #adbed4); --line: light-dark(#d3dbe5, #2f4767); --edge: light-dark(#7a8ca3, #7d9abc);
+  --ink: light-dark(#16243a, #e3ecf8); --soft: light-dark(#566579, #adbed4); --line: light-dark(#d3dbe5, #2f4767); --edge: light-dark(#7a8ca3, #7d9abc);
   --film: light-dark(#eef2f6, #0c1a2e); --ground: light-dark(#f6f8fb, #0f2038); --paper: light-dark(#ffffff, #142a48); --hover: light-dark(#dde5ee, #24446f);
   --tint: light-dark(#dde7fb, #22477a); --tint-ink: light-dark(#173d96, #dbe8ff); --blue: light-dark(#1f4fbf, #93b9ff);
   --act: light-dark(#1f4fbf, #2f66d6); --act-hover: light-dark(#193f9b, #2858bd); --on-act: #ffffff;
@@ -41,8 +41,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .kind-board { color: var(--board); }
 .kind-drawio { color: var(--drawio); }
 
-.welcome { height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: var(--ground); }
-.welcome .banner { position: absolute; inset: 0 0 auto; }
+.welcome { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: var(--ground); }
 .welcome h1 { margin: 0; font-size: 32px; }
 .welcome p { margin: 0; color: var(--soft); }
 .welcome ul { display: flex; gap: 22px; margin: 0; padding: 0; list-style: none; }
@@ -101,11 +100,13 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .menu hr { width: 100%; flex: none; border: 0; border-top: 1px solid var(--line); margin: 5px 0; }
 .menu label { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 8px 6px 33px; font-size: 12px; color: var(--soft); }
 .menu select { color: var(--ink); }
+.menu-zoom { display: flex; }
+.menu-zoom button { flex: 1; justify-content: center; }
 .menu-title { margin: 0; padding: 5px 8px; color: var(--soft); font-size: 12px; overflow-wrap: anywhere; }
 .danger { color: var(--bad); }
 .modal-backdrop { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: none; color: inherit; background: var(--shade); display: flex; align-items: center; justify-content: center; }
 .modal-backdrop::backdrop { background: none; }
-.modal { width: 380px; background: var(--paper); border-radius: 10px; padding: 16px 20px; box-shadow: 0 12px 32px var(--shadow); }
+.modal { width: 380px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); overflow: auto; background: var(--paper); border-radius: 10px; padding: 16px 20px; box-shadow: 0 12px 32px var(--shadow); }
 .modal h2 { font-size: 16px; margin: 0 0 8px; }
 .modal-path { font-family: var(--mono); word-break: break-all; background: var(--film); padding: 4px 8px; border-radius: 6px; }
 .shortcuts h3 { margin: 12px 0 4px; font-size: 13px; color: var(--soft); }
@@ -117,6 +118,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .mcp h3 { margin: 12px 0 4px; font-size: 13px; }
 .mcp section { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; align-items: center; }
 .mcp section h3 { grid-column: 1 / -1; }
+.mcp pre { margin: 0; padding: 8px; background: var(--film); border-radius: 6px; font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .mcp code { font: 12px/1.5 var(--mono); background: var(--film); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; user-select: text; }
 .mcp [role="status"] { flex: 1; align-self: center; font-size: 13px; }
 .modal.versions { width: min(620px, 92vw); }
@@ -126,7 +128,8 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .versions li span { flex: 1; }
 .versions li b { margin-left: 8px; padding: 1px 6px; border-radius: 4px; background: var(--caution-film); color: var(--caution); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .versions small, .versions-rule { color: var(--soft); font-size: 13px; }
-.modal-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+/* 창이 화면보다 길어도 제목과 단추가 함께 보인다 */
+.modal-actions { position: sticky; bottom: -16px; display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-bottom: -16px; padding: 8px 0 16px; background: var(--paper); }
 .modal-actions span { flex: 1; }
 .modal.comparing { width: min(1000px, 94vw); max-height: 92vh; display: flex; flex-direction: column; }
 .compare { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-bottom: 12px; }
@@ -147,8 +150,13 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .compare ins { background: light-dark(#e3f5e8, #1d4130); color: var(--good); }
 .diff-key > * { padding: 1px 8px; border-radius: 4px; }
 .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.notices { flex: none; max-height: 40vh; overflow: auto; }
 .notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--caution-film); border-bottom: 1px solid var(--caution-line); padding: 6px 12px; }
-.notice button { border: none; background: none; }
+.notice.error { background: var(--bad-film); border-color: var(--bad-line); }
+.notice span { min-width: 0; overflow-wrap: anywhere; }
+.notice span { flex: 1; }
+.notice button { flex: none; }
+.notice .notice-close { border: none; background: none; }
 .tabs { display: flex; height: 34px; border-bottom: 1px solid var(--line); background: var(--film); flex: none; }
 .tabs-list { flex: 1; min-width: 0; display: flex; overflow-x: auto; }
 .tabs-sidebar { flex: none; display: flex; align-items: center; width: 34px; padding: 0 9px; border: none; border-right: 1px solid var(--line); border-radius: 0; background: none; color: var(--soft); }
@@ -159,6 +167,12 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .tab-title, .tab-title:hover { height: 100%; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 0; background: none; white-space: nowrap; }
 .tab button:focus-visible { outline-offset: -2px; }
 .tab-close { width: 24px; height: 24px; padding: 4px; background: none; color: var(--soft); }
+.tab-title > span { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.tab-title > small { flex: none; font-size: 12px; font-weight: 400; }
+.tab-title > small.tab-unsaved { font-weight: 600; }
+.tab-unsaved { padding: 0 6px; border-radius: 4px; background: var(--bad-film); color: var(--bad); font-size: 12px; font-weight: 600; }
+.save-state { flex: none; align-self: center; min-width: 72px; padding: 0 12px; text-align: right; color: var(--soft); font-size: 12px; white-space: nowrap; }
+.save-state.stopped { color: var(--bad); font-weight: 600; }
 .tab-panel { flex: 1; min-height: 0; display: flex; }
 /* 이름을 바꾸다 편집기를 누르면 그 클릭은 이름만 적용한다. 편집기가 새로 떠서 그리던 것이 사라지기 때문이다 */
 .layout:has(.rename input:focus) .tab-panel::after { content: ""; position: absolute; inset: 0; z-index: 20; }
@@ -205,6 +219,20 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .first button { display: flex; align-items: center; gap: 8px; padding: 8px 14px; }
 @media (prefers-reduced-motion: reduce) {
   .card, .twisty { transition: none; }
+}
+/* 좁은 창이나 크게 확대한 화면 */
+@media (max-width: 860px) {
+  .layout { grid-template-columns: 200px minmax(0, 1fr); }
+  .migration-body { flex-direction: column; overflow: auto; }
+  .migration-bases { width: auto; }
+  .migration-sql { min-height: 160px; }
+}
+/* 고대비 테마에서는 바탕색이 사라진다. 바탕색으로만 보이던 것에 선을 준다 */
+@media (forced-colors: active) {
+  .tab.active { border-bottom: 3px solid Highlight; }
+  .row.active, .row.drop { outline: 2px solid Highlight; outline-offset: -2px; }
+  .menu, .modal { border: 1px solid CanvasText; }
+  .erd-table-name, .erd-group-label { forced-color-adjust: none; }
 }
 
 .pane { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -253,6 +281,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 .icon.mirrored { transform: scaleX(-1); }
 /* 좁으면 기호만 남긴다. 이름은 title과 aria-label에 있다. 보기 고르기가 있으면 자리가 더 든다 */
 @container (max-width: 640px) { .tool span { display: none; } }
+@container (max-width: 400px) { .erd-toolbar { flex-wrap: wrap; height: auto; padding: 4px 8px; } .erd-stats { display: none; } }
 @container (max-width: 780px) { .erd-toolbar:has(select) .tool span { display: none; } }
 .erd-note { flex: none; margin: 0; padding: 4px 10px; font-size: 12px; color: var(--good); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .erd-note.error { color: var(--bad); }

@@ -33,7 +33,7 @@ pub fn init(app: &AppHandle) {
             let home = app.path().home_dir().unwrap_or_default().to_string_lossy().into_owned();
             let mut log = Log { path: dir.join("daedalus.log"), home, start: String::new() };
             CRASHED.store(log.unfinished(), Ordering::Relaxed);
-            let start = log.line(&format!("{START}: {}", versions(app)));
+            let start = log.line(&format!("{START}: {}", versions(app.clone())));
             if let Err(e) = log.put(&start, MAX_BYTES) {
                 eprintln!("기록하지 못했습니다: {e}");
             }
@@ -49,7 +49,9 @@ pub fn init(app: &AppHandle) {
     }));
 }
 
-fn versions(app: &AppHandle) -> String {
+/// 앱, 운영체제, 웹뷰의 버전. 기록의 첫 줄과 화면의 진단 정보에 쓴다.
+#[tauri::command]
+pub fn versions(app: AppHandle) -> String {
     #[cfg(not(windows))]
     let os = format!("macOS {}", objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersionString());
     #[cfg(windows)]

@@ -61,8 +61,16 @@ export function DocProblem({ state, doc, label }: { state: OpenState; doc: DocCo
   const { saveAside, close } = useContext(TabActions);
   const [comparing, setComparing] = useState(false);
   const [retrying, setRetrying] = useState(false);
-  if (!problem) return null;
   const prefix = label ? `${label}: ` : "";
+  if (!problem) {
+    // 고친 뒤에야 저장하지 못한다고 알리면 늦다
+    return state.readOnly ? (
+      <div className="banner update" role="status">
+        <span>{prefix}읽기 전용 파일입니다. 여기서 고친 내용은 이 파일에 저장되지 않습니다.</span>
+        <button onClick={() => saveAside(doc)}>사본으로 저장</button>
+      </div>
+    ) : null;
+  }
   const draft = problem.draftFailed ? "복구본도 남기지 못했습니다. 앱을 끄면 이 내용은 사라집니다." : "지금 내용은 복구본에 남겨 두었습니다.";
   const reload = <Discard doc={doc} label="디스크 내용 불러오기" run={(force) => doc.reloadFromDisk(force)} />;
   const aside = <button onClick={() => saveAside(doc)}>사본으로 저장</button>;

@@ -71,7 +71,8 @@ blockReloadMenu(window);
 window.addEventListener(
   "keydown",
   (e) => {
-    if (!commandOf(e)) return;
+    const command = commandOf(e);
+    if (!command || command.startsWith("zoom")) return; // 확대 키는 draw.io가 그림에 쓴다
     e.preventDefault();
     e.stopImmediatePropagation();
     const { key, code, ctrlKey, metaKey, shiftKey, altKey, repeat } = e;
