@@ -10,7 +10,7 @@ use std::time::Duration;
 #[cfg(target_os = "macos")]
 use tauri::menu::PredefinedMenuItem;
 use tauri::menu::{Menu, MenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, http};
 
 /// 프런트엔드가 종료 요청에 응답한 횟수. 응답하면 값이 바뀌어, 대기 중인 강제 종료가 무효가 된다.
 #[derive(Default)]
@@ -155,13 +155,40 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Menu::with_items(app, &[&app_menu, &edit_menu, &window_menu])
 }
 
+/// draw.io 화면의 CSP(DESIGN 43). `sandbox`에 allow-same-origin을 더하면 그 안의 스크립트가 앱 명령에 닿는다. iframe 밖에서 열려도 같게 머리글로도 보낸다.
+/// 이렇게 떼어 놓은 출처에서 WebKit은 'self'를 아무것과도 맞지 않는다고 보아 주소를 적는다. 앞의 것은 macOS, 뒤의 것은 Windows의 주소다.
+const DRAWIO_CSP: &str = "sandbox allow-scripts; \
+    default-src drawio: http://drawio.sandbox.localhost; \
+    img-src drawio: http://drawio.sandbox.localhost data: blob:; \
+    font-src drawio: http://drawio.sandbox.localhost data:; \
+    style-src drawio: http://drawio.sandbox.localhost 'unsafe-inline'; \
+    frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/// 앱과 다른 출처에서 띄우는 draw.io의 파일. 주소는 src/drawio/drawioFile.ts의 editorUrl이 정한다.
+fn drawio_file<R: Runtime>(app: &AppHandle<R>, path: &str) -> http::Response<Vec<u8>> {
+    let asset = path.starts_with("/drawio/").then(|| app.asset_resolver().get(path.into())).flatten();
+    // Tauri는 없는 파일 대신 앱의 첫 화면을 준다. draw.io의 화면은 하나뿐이다
+    let asset = asset.filter(|asset| asset.mime_type() != "text/html" || path == "/drawio/index.html");
+    let response = http::Response::builder().header("Access-Control-Allow-Origin", "*"); // 떼어 놓은 출처에서는 자기 파일도 남의 것이다
+    match asset {
+        Some(asset) => response
+            .header("Content-Type", asset.mime_type())
+            .header("Content-Security-Policy", DRAWIO_CSP)
+            .body(asset.bytes().to_vec()),
+        None => response.status(404).body(Vec::new()),
+    }
+    .expect("머리글은 모두 고정된 값이다")
+}
+
 /// 앱 자체 페이지만 열어 둔다(DESIGN 11). 링크를 눌러도 외부 사이트로 넘어가지 않는다.
 /// 새 창 요청(window.open, target=_blank)은 새 창 처리기를 두지 않아 wry가 이미 거절한다.
 /// `dev`는 `tauri dev`로 띄웠는지다. 그때만 tauri.conf.json의 devUrl을 허용한다.
 fn is_app_url(url: &tauri::Url, dev: bool) -> bool {
+    let drawio = url.path().starts_with("/drawio/"); // 앱의 출처로는 열지 않는다(DESIGN 43)
     match url.scheme() {
-        "tauri" => url.host_str() == Some("localhost"),
-        "http" if cfg!(windows) && url.host_str() == Some("tauri.localhost") => url.port().is_none(), // Windows의 앱 주소
+        "tauri" => url.host_str() == Some("localhost") && !drawio,
+        "drawio" => url.host_str() == Some("localhost"), // macOS는 iframe의 이동도 여기에 묻는다
+        "http" if cfg!(windows) && url.host_str() == Some("tauri.localhost") => url.port().is_none() && !drawio, // Windows의 앱 주소
         "http" => dev && url.host_str() == Some("localhost") && url.port() == Some(1420),
         _ => url.as_str() == "about:blank",
     }
@@ -179,6 +206,7 @@ pub fn run() {
         }
     }));
     builder
+        .register_uri_scheme_protocol("drawio", |context, request| drawio_file(context.app_handle(), request.uri().path()))
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
@@ -255,6 +283,7 @@ mod tests {
     fn only_app_pages_are_allowed() {
         assert!(allowed("tauri://localhost/index.html"));
         assert!(allowed("about:blank"));
+        assert!(allowed("drawio://localhost/drawio/index.html?embed=1"));
         assert_eq!(allowed("http://tauri.localhost/index.html"), cfg!(windows));
         assert!(!allowed("http://localhost:1420/"), "배포 빌드는 devUrl을 막는다");
         assert!(is_app_url(&"http://localhost:1420/".parse().unwrap(), true));
@@ -263,6 +292,9 @@ mod tests {
             "https://localhost/",
             "http://localhost:8080/",
             "http://tauri.localhost:8080/",
+            "tauri://localhost/drawio/index.html",
+            "http://tauri.localhost/drawio/index.html",
+            "http://drawio.sandbox.localhost/drawio/index.html", // Windows는 창 전체의 이동만 묻는다
             "tauri://example.com/",
             "file:///etc/hosts",
             "data:text/html,hi",
