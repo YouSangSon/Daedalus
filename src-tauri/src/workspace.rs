@@ -285,8 +285,10 @@ fn write_atomic_with(
     let name = path.file_name().expect("resolve가 파일 이름을 확인했다").to_string_lossy();
     let tmp = dir.join(format!(".{name}.daedalus-tmp"));
     let written = (|| {
+        #[cfg(target_os = "macos")]
+        ensure_replaceable(path)?;
         // 남아 있던 임시 파일을 지우고 새로 만든다. 그 자리의 링크를 따라 작업 폴더 밖 파일을 쓰지 않는다
-        match discard(&tmp) {
+        match fs::remove_file(&tmp) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -302,7 +304,7 @@ fn write_atomic_with(
     })();
     match written {
         Ok(None) => {
-            let _ = discard(&tmp);
+            let _ = fs::remove_file(&tmp);
             Ok(None)
         }
         Ok(version) => {
@@ -317,36 +319,23 @@ fn write_atomic_with(
             Ok(version)
         }
         Err(e) => {
-            let _ = discard(&tmp);
+            let _ = fs::remove_file(&tmp);
             Err(e)
         }
     }
 }
 
+/// 지우기를 막아 둔 파일은 바꿔 넣을 수도 없다. 그 표시(ACL)가 임시 파일에 옮겨 붙으면 임시 파일도 지우지 못해,
+/// 나중에 막은 것을 풀어도 저장하지 못한다. 그래서 임시 파일을 만들기 전에 rename과 같은 검사를 커널에 묻는다.
 #[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn acl_get_fd(fd: std::ffi::c_int) -> *mut std::ffi::c_void;
-    fn acl_init(count: std::ffi::c_int) -> *mut std::ffi::c_void;
-    fn acl_set_fd(fd: std::ffi::c_int, acl: *mut std::ffi::c_void) -> std::ffi::c_int;
-    fn acl_free(acl: *mut std::ffi::c_void) -> std::ffi::c_int;
-}
-
-/// 임시 파일을 지운다. 원본에서 옮긴 ACL이 지우기를 막으면 떼고 지운다. 남으면 그 문서를 다시는 저장하지 못한다.
-fn discard(tmp: &Path) -> io::Result<()> {
-    let removed = fs::remove_file(tmp);
-    #[cfg(target_os = "macos")]
-    if removed.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
-        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
-        let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(tmp)?;
-        // SAFETY: 열려 있는 파일의 번호와 여기서 만든 빈 ACL만 넘기고, 그 ACL은 여기서 푼다
-        unsafe {
-            let none = acl_init(0);
-            acl_set_fd(file.as_raw_fd(), none);
-            acl_free(none);
-        }
-        return fs::remove_file(tmp);
-    }
-    removed
+fn ensure_replaceable(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    const DELETE_OK: std::ffi::c_int = 1 << 12; // sys/unistd.h의 _DELETE_OK
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: NUL로 끝나는 경로를 넘긴다
+    let denied = unsafe { libc::access(path.as_ptr(), DELETE_OK) } != 0;
+    let e = io::Error::last_os_error();
+    if denied && e.kind() == io::ErrorKind::PermissionDenied { Err(e) } else { Ok(()) } // 새 파일이면 NotFound다
 }
 
 /// 사용자가 파일에 붙여 둔 것(권한, 그룹, ACL, Finder 태그 같은 확장 속성, 만든 시각)을 바꿔 넣을 새 파일로 옮긴다.
@@ -359,7 +348,14 @@ fn keep_metadata(from: &Path, to: &fs::File) -> io::Result<()> {
     to.set_permissions(meta.permissions())?;
     #[cfg(target_os = "macos")]
     if let Ok(source) = fs::File::open(from) {
+        use std::ffi::{c_int, c_void};
         use std::os::{fd::AsRawFd, macos::fs::FileTimesExt};
+        unsafe extern "C" {
+            fn acl_get_fd(fd: c_int) -> *mut c_void;
+            fn acl_init(count: c_int) -> *mut c_void;
+            fn acl_set_fd(fd: c_int, acl: *mut c_void) -> c_int;
+            fn acl_free(acl: *mut c_void) -> c_int;
+        }
         // COPYFILE_METADATA는 옛 수정 시각까지 옮기고, 만든 시각은 수정 시각으로 바꾼다
         let _ = meta.created().and_then(|created| to.set_times(fs::FileTimes::new().set_created(created)));
         let (from, to) = (source.as_raw_fd(), to.as_raw_fd());
@@ -1030,7 +1026,7 @@ pub(crate) mod tests {
         let outside = temp_root();
         write(&outside, "real.dbml", "original");
         std::os::unix::fs::symlink(outside.join(""), root.join("dir")).unwrap();
-        std::os::unix::fs::symlink(outside.join("real.dbml"), root.join(".a.dbml.daedalus-tmp")).unwrap();
+        std::os::unix::fs::symlink(outside.join("real.dbml"), root.join(TMP_FOR_A)).unwrap();
         assert!(read_doc_at(&root, "dir/real.dbml").is_err());
         assert!(save_doc_at(&root, "dir/new.dbml", "x", None).is_err());
         assert!(!outside.join("new.dbml").exists());
@@ -1106,7 +1102,7 @@ pub(crate) mod tests {
         assert!(fs::metadata(&path).unwrap().modified().unwrap().elapsed().unwrap().as_secs() < 600, "수정 시각까지 옛것이면 버전이 겹친다");
     }
 
-    /// 원본의 ACL은 임시 파일에도 옮겨 붙는다. 지우기를 막는 항목이면 임시 파일이 남아 그 뒤의 저장까지 막을 수 있다.
+    /// 원본의 ACL은 임시 파일에도 옮겨 붙는다. 지우기를 막는 항목이면 임시 파일이 남아 그 뒤의 저장까지 막는다.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_file_that_denies_replacing_leaves_no_temp_file_and_saves_once_allowed() {
@@ -1125,6 +1121,33 @@ pub(crate) mod tests {
         acl(&["-N"]);
         saved_version(save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap());
     }
+
+    /// 함께 쓰는 폴더에서는 남이 임시 파일 자리에 내 다른 파일의 하드 링크를 둘 수 있다. 치운다고 그 파일의 제한을 풀면 안 된다.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_link_in_the_temp_files_place_never_loosens_the_file_it_points_to() {
+        let root = temp_root();
+        write(&root, "a.dbml", "original");
+        write(&root, "secret", "secret");
+        let run = |program: &str, args: &[&str]| {
+            let out = std::process::Command::new(program).args(args).arg(root.join("secret")).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        run("chmod", &["+a", "everyone deny delete"]);
+        run("chmod", &["+a", "group:_www deny read"]);
+        fs::hard_link(root.join("secret"), root.join(TMP_FOR_A)).unwrap();
+        let before = run("ls", &["-le"]);
+        let version = read_doc_at(&root, "a.dbml").unwrap().unwrap().version;
+        assert!(save_doc_at(&root, "a.dbml", "new", Some(&version)).is_err());
+        assert_eq!(run("ls", &["-le"]), before);
+        assert_eq!(fs::read_to_string(root.join("secret")).unwrap(), "secret");
+        run("chmod", &["-N"]);
+        saved_version(save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap());
+        assert_eq!(fs::read_to_string(root.join("secret")).unwrap(), "secret");
+    }
+    #[cfg(unix)]
+    const TMP_FOR_A: &str = ".a.dbml.daedalus-tmp";
 
     #[test]
     fn a_read_only_file_opens_but_is_never_replaced() {
