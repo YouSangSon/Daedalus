@@ -265,7 +265,7 @@ export function problemOf(rel, text) {
     const result = parseDbml(text);
     return result.ok ? null : result.diagnostics.map((d) => `${d.from.line}:${d.from.column} ${d.message}`).join("\n");
   }
-  if (rel.endsWith(".excalidraw")) return parseBoard(text) ? null : 'Excalidraw 파일이 아닙니다("type": "excalidraw"인 JSON)';
+  if (rel.endsWith(".excalidraw")) return parseBoard(text) ? null : '이 앱이 읽는 Excalidraw 파일이 아닙니다("type": "excalidraw", "version": 2인 JSON)';
   // shortcut: 맨 바깥 태그만 본다(Node에는 XML 파서가 없다), 깨진 XML은 앱이 열 때 거부한다
   // 주석 안에서 -->를 건너뛰지 못하게 한다. 건너뛰면 주석 수만큼 걸리는 시간이 두 배씩 는다
   return /^\s*(<\?xml[^>]*\?>\s*)?(<!--(?:(?!-->)[\s\S])*-->\s*)*(<(mxfile|mxGraphModel)[\s/>]|$)/.test(text) ? null : "draw.io 그림이 아닙니다(<mxfile>이나 <mxGraphModel>로 시작하는 XML)";
