@@ -15,5 +15,5 @@ export function decodeSql(bytes: Uint8Array): string {
   } catch {
     // 아래에서 알린다
   }
-  throw new Error("글자를 읽을 수 없는 파일입니다. UTF-8로 저장한 뒤 다시 가져와 주세요.");
+  throw new Error("글자를 읽을 수 없는 파일입니다. UTF-8로 저장한 뒤 다시 가져와 주세요. mysqldump로 뽑은 파일이면 --hex-blob을 붙여 다시 뽑아 주세요.");
 }

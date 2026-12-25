@@ -1,4 +1,4 @@
-// SQL 변환을 Worker에 맡긴다. INSERT가 든 덤프는 1MB에 몇 분이 걸리기도 해, 메인 스레드에서 하면 저장도 종료도 못 한다 (DESIGN 41).
+// SQL 변환을 Worker에 맡긴다. INSERT가 든 덤프는 1MB에 몇 초가 걸려, 메인 스레드에서 하면 그동안 저장도 종료도 못 한다 (DESIGN 41).
 import type { Tasks } from "./sql.worker";
 
 let idle: Worker | undefined; // 끝난 Worker는 다시 쓴다. @dbml/core(15MB)를 매번 새로 읽지 않는다
