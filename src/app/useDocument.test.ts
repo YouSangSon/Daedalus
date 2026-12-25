@@ -75,6 +75,13 @@ const problemOf = (state: DocState) => (state.status === "open" ? state.problem 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
+it("쓸 수 없는 파일이면 고치기 전에 알 수 있다", async () => {
+  const disk = memoryDisk("Table a {}");
+  const doc = new DocController("a.dbml", { ...disk.store, readDoc: async () => ({ text: "Table a {}", version: "v0", readOnly: true }) });
+  await doc.load();
+  expect(doc.getState()).toMatchObject({ status: "open", problem: null, readOnly: true });
+});
+
 describe("자동 저장", () => {
   it("입력이 0.5초 멈춘 뒤 마지막 내용을 한 번만 저장한다", async () => {
     const { disk, doc } = await opened("");

@@ -6,6 +6,13 @@ export interface Notice {
   what: string; // 하던 일. 일마다 하나만 둔다
   text: string;
   passing: boolean;
+  action?: Action;
+}
+
+/** 알림에서 바로 할 수 있는 일 */
+export interface Action {
+  label: string;
+  run(): void;
 }
 
 export const PASSING_MS = 8000;
@@ -32,9 +39,14 @@ export class Notices {
   }
 
   /** what은 "이름을 바꾸지 못했습니다"처럼 적는다. text를 주면 그대로 보인다. */
-  fail(what: string, error: unknown, text = `${what}: ${error instanceof Error ? error.message : String(error)}`) {
+  fail(what: string, error: unknown, text = `${what}: ${error instanceof Error ? error.message : String(error)}`, action?: Action) {
     this.log(what, error);
-    this.add({ what, text, passing: false }, (n) => n.what !== what);
+    this.keep(what, text, action);
+  }
+
+  /** 사용자가 닫을 때까지 두는 안내. 오류 기록에는 적지 않는다. */
+  keep(what: string, text: string, action?: Action) {
+    this.add({ what, text, passing: false, action }, (n) => n.what !== what);
   }
 
   /** 일이 실패하면 알리고 null을 돌려준다. 되면 앞서 그 일이 실패한 알림을 지운다. */

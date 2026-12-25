@@ -8,14 +8,14 @@ export const FULL_DEPTH = 8;
 /** 여러 번 얹어도 결과가 같아야 한다. 훑기가 변경 전과 후 중 무엇을 봤는지 알 수 없다. */
 export type Edit = (listing: Listing) => Listing;
 
-export const addDoc = (path: string, kind: DocKind): Edit => ({ docs, folders }) => ({
-  docs: [...docs.filter((d) => d.path !== path), { path, kind }].sort((a, b) => (a.path < b.path ? -1 : 1)),
-  folders,
+export const addDoc = (path: string, kind: DocKind): Edit => (listing) => ({
+  ...listing,
+  docs: [...listing.docs.filter((d) => d.path !== path), { path, kind }].sort((a, b) => (a.path < b.path ? -1 : 1)),
 });
-export const addFolder = (path: string): Edit => ({ docs, folders }) => ({ docs, folders: [...new Set([...folders, path])].sort() });
-export const removeItem = (path: string): Edit => ({ docs, folders }) => {
+export const addFolder = (path: string): Edit => (listing) => ({ ...listing, folders: [...new Set([...listing.folders, path])].sort() });
+export const removeItem = (path: string): Edit => ({ docs, folders, skipped }) => {
   const kept = (p: string) => p !== path && !p.startsWith(`${path}/`);
-  return { docs: docs.filter((d) => kept(d.path)), folders: folders.filter(kept) };
+  return { docs: docs.filter((d) => kept(d.path)), folders: folders.filter(kept), skipped: skipped.filter(kept) };
 };
 export const moveItem = (from: string, to: string, kind: DocKind): Edit => (listing) => addDoc(to, kind)(removeItem(from)(listing));
 
@@ -24,9 +24,10 @@ export interface DocListState {
   listing: Listing;
   complete: boolean;
   loading: boolean;
+  failed: boolean; // 마지막 훑기가 실패했다. 보이는 목록은 그 전의 것이다
 }
 
-const EMPTY: DocListState = { listing: { docs: [], folders: [] }, complete: false, loading: false };
+const EMPTY: DocListState = { listing: { docs: [], folders: [], skipped: [] }, complete: false, loading: false, failed: false };
 
 export class DocList {
   private state = EMPTY;
@@ -96,7 +97,7 @@ export class DocList {
     const read = async (depth: number, complete: boolean) => {
       const found = await this.walk(depth);
       if (generation !== this.generation) return;
-      this.set({ listing: this.edits.reduce((l, change) => change(l), found), complete, loading: !complete });
+      this.set({ listing: this.edits.reduce((l, change) => change(l), found), complete, loading: !complete, failed: false });
     };
     this.set({ ...this.state, loading: true });
     try {
@@ -104,7 +105,7 @@ export class DocList {
       if (generation === this.generation) await read(FULL_DEPTH, true);
     } catch (e) {
       if (generation !== this.generation) return;
-      this.set({ ...this.state, loading: false });
+      this.set({ ...this.state, loading: false, failed: true });
       this.onError(e);
     }
   }

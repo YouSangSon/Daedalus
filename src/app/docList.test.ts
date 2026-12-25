@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Listing } from "../api";
 import { addDoc, addFolder, DocList, FULL_DEPTH, moveItem, removeItem, SHALLOW_DEPTH } from "./docList";
 
-const listing = (...paths: string[]): Listing => ({ docs: paths.map((path) => ({ path, kind: "erd" as const })), folders: [] });
+const listing = (...paths: string[]): Listing => ({ docs: paths.map((path) => ({ path, kind: "erd" as const })), folders: [], skipped: [] });
 const tick = () => new Promise((r) => setTimeout(r));
 
 /** 훑기마다 손으로 끝내는 디스크 */
@@ -48,7 +48,21 @@ describe("문서 목록", () => {
 
   it("변경을 이미 본 훑기 결과에 다시 얹어도 겹치지 않는다", () => {
     const once = [addDoc("a.dbml", "erd"), addFolder("f")].reduce((l, e) => e(l), listing("a.dbml"));
-    expect(once).toEqual({ docs: [{ path: "a.dbml", kind: "erd" }], folders: ["f"] });
+    expect(once).toEqual({ docs: [{ path: "a.dbml", kind: "erd" }], folders: ["f"], skipped: [] });
+  });
+
+  it("읽지 못한 폴더는 문서를 만들어도 남고, 다음 훑기가 되면 실패 표시가 풀린다", async () => {
+    const { walks, list, errors } = slowDisk();
+    list.open();
+    await walks[0].fail();
+    expect(list.getState()).toMatchObject({ failed: true, loading: false, complete: false });
+    expect(errors).toHaveLength(1);
+    list.refresh();
+    await walks[1].done(listing());
+    await walks[2].done({ ...listing(), skipped: ["locked"] });
+    list.edit(addDoc("a.dbml", "erd"));
+    list.edit(addFolder("f"));
+    expect(list.getState()).toMatchObject({ failed: false, listing: { skipped: ["locked"] } });
   });
 
   it("폴더를 지우면 그 아래만 지우고 이름이 비슷한 폴더는 둔다", () => {

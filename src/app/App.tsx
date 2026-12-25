@@ -25,7 +25,10 @@ import { affectedTabs, folderOf, kindOf, splitExt } from "./fileOps";
 import { getVersion } from "@tauri-apps/api/app";
 import { notices } from "./notices";
 import { SaveState } from "./SaveState";
-import { newerVersion } from "./update";
+import { DiagnosticsDialog } from "./Diagnostics";
+import { markOpening, takeStuckDoc } from "./opening";
+import { autoCheck, dailyVersion, newerVersion, setAutoCheck, type AutoCheck } from "./update";
+import { nextZoom, savedZoom, setZoom, type ZoomStep } from "./zoom";
 import {
   checkAllDocs, flushAll, flushTab, freezeTabs, isTabDrafted, isTabStopped, isTabUnsaved, leaveToDisk, reloadTabs, shownWith, subscribeDocs, tabStatus, thawTabs, unsavedTabs,
   type DocController,
@@ -54,8 +57,12 @@ const NOT_SAVED = "저장하지 못했습니다";
 const NOT_MADE = "문서를 만들지 못했습니다";
 const UNSEEN = "확인이 필요한 문서가 있습니다";
 const IMPORT = "SQL 가져오기";
+const UNREAD = "작업 폴더를 읽지 못했습니다";
+const NOT_OPENED = "작업 폴더를 열지 못했습니다";
+const LAST_RUN = "지난 실행";
 
-docList.onError = (e) => notices.fail("작업 폴더를 읽지 못했습니다", e);
+docList.onError = (e) => notices.fail(UNREAD, e, undefined, { label: "다시 읽기", run: () => docList.refresh() });
+const openLog = () => void notices.attempt("오류 기록을 열지 못했습니다", api.openLog);
 
 // 열린 탭. 작업 폴더마다 이 기기에 기억한다. 그 사이 사라진 문서는 뺀다. 없는 문서를 열면 빈 문서로 보인다
 const tabsKey = (root: string) => `daedalus.tabs:${root}`;
@@ -81,7 +88,9 @@ export default function App() {
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== "closed");
   const showSidebar = (open: boolean) => {
     localStorage.setItem(SIDEBAR_KEY, open ? "open" : "closed");
+    const inside = !open && document.activeElement?.closest(".sidebar");
     flushSync(() => setSidebar(open)); // 펼친 목록의 단추와 입력 칸을 바로 쓴다
+    if (inside) document.querySelector<HTMLElement>(".tabs-sidebar")?.focus();
   };
   const askNew = (item: NewItem | null) => (item && showSidebar(true), setNewItem(item && { ...item, id: performance.now() })); // 같은 것을 다시 골라도 이름 칸을 새로 띄운다
   const [reveal, setReveal] = useState<{ folder: string } | null>(null);
@@ -101,31 +110,44 @@ export default function App() {
   const later = useRef<string | null>(null); // "나중에"를 누른 버전. 다시 확인할 때 또 띄우지 않는다
   useEffect(() => {
     // 인터넷 없이 쓰는 앱이라 실패는 알리지 않는다
-    const check = () => void newerVersion().then((v) => v !== later.current && setUpdate(v), () => {});
+    const check = () => void dailyVersion().then((v) => v !== later.current && setUpdate(v), () => {});
     check();
-    const timer = setInterval(check, 60 * 60_000); // 앱을 켜 둔 사이에 나온 버전도 알린다
+    const timer = setInterval(check, 60 * 60_000); // 앱을 켜 둔 사이에 나온 버전도 알린다. 묻는 것은 하루에 한 번이다
     return () => clearInterval(timer);
   }, []);
+  const [auto, setAuto] = useState<AutoCheck>("on");
+  useEffect(() => void autoCheck().then(setAuto, () => {}), []);
+  const [zoom, showZoom] = useState(savedZoom);
+  const zoomBy = (step: ZoomStep) => (setZoom(nextZoom(zoom, step)), showZoom(savedZoom()));
+  useEffect(() => void (savedZoom() !== 1 && setZoom(savedZoom())), []);
+  const [diagnosing, setDiagnosing] = useState(false);
 
   /** 지난번에 저장하지 못한 문서를 탭으로 연다 (DESIGN 31.2). 위치 파일의 복구본은 그 ERD 탭이 보여 준다. */
-  const openDrafts = useCallback(async () => {
+  const openDrafts = useCallback(async (stuck: string | null) => {
     const paths = (await notices.attempt("저장하지 못한 문서가 있는지 확인하지 못했습니다", draftedDocs)) ?? [];
     if (paths.length === 0) return;
-    paths.forEach((path) => dormant.current.delete(path)); // 저장하지 못한 내용이 있는 탭은 바로 연다
+    paths.forEach((path) => (path === stuck ? dormant.current.add(path) : dormant.current.delete(path))); // 저장하지 못한 내용이 있는 탭은 바로 연다
     setTabs((open) => [...new Set([...open, ...paths])]);
-    setActive(paths[0]);
+    const first = paths.find((path) => path !== stuck);
+    if (first !== undefined) setActive(first);
   }, []);
 
   /** 지난번에 열어 둔 탭을 되살린다. 저장하지 못한 문서가 있으면 그것을 먼저 보여 준다. */
   const reopen = useCallback(async (root: string) => {
     const mine = ++visit.current;
+    const stuck = takeStuckDoc(root); // 열다가 멈춘 문서. 이번에는 스스로 열지 않는다
     const saved = await savedTabs(root);
     if (visit.current !== mine) return;
     saved.tabs.forEach((path) => dormant.current.add(path));
     keepTabs.current = true;
     setTabs((open) => [...new Set([...saved.tabs, ...open])]);
-    setActive((now) => now ?? saved.active);
-    await openDrafts();
+    setActive((now) => now ?? (saved.active === stuck ? null : saved.active));
+    if (stuck !== null) {
+      notices.keep(LAST_RUN, `지난번에 ${stuck}을(를) 연 뒤 앱이 멈추거나 꺼져서, 이번에는 바로 열지 않았습니다. 탭을 누르면 엽니다.`, { label: "오류 기록 열기", run: openLog });
+    } else if (await api.lastRunCrashed().catch(() => false)) {
+      notices.keep(LAST_RUN, "지난번에 앱이 비정상으로 끝났습니다. 저장하지 못한 내용이 있으면 그 문서를 다시 보여 드립니다.", { label: "오류 기록 열기", run: openLog });
+    }
+    await openDrafts(stuck);
   }, [openDrafts]);
 
   /** 열린 문서를 모두 저장한다. 충돌 등으로 남은 내용이 있으면 그 탭을 보여 주고 false. */
@@ -138,22 +160,26 @@ export default function App() {
     return false;
   }, []);
 
-  useEffect(() => {
+  const restore = useCallback(() => {
     api.restoreWorkspace().then((restored) => {
+      notices.clear(NOT_OPENED);
       setWorkspace(restored);
       if (!restored) return;
       docList.open();
       void reopen(restored.root);
     }, (e) => {
       setWorkspace(null);
-      notices.fail("작업 폴더를 열지 못했습니다", e);
+      notices.fail(NOT_OPENED, e, undefined, { label: "다시 확인", run: () => restore() }); // 빠졌던 디스크를 다시 꽂은 뒤
     });
   }, [reopen]);
+  useEffect(restore, [restore]);
+  useEffect(() => void (list.complete && !list.failed && notices.clear(UNREAD)), [list]);
 
   // 창 닫기 버튼과 직접 만든 Quit 메뉴 (8.3). 저장하지 못한 내용이 있으면 그래도 끌지 묻는다. 끊긴 드라이브 때문에 앱을 끄지 못하는 일이 없게 한다.
+  const settled = useRef(() => {}); // 지금 문서를 연 표시를 지운다. 제대로 끌 때 부른다
   useEffect(() => {
     const mayQuit = async () => {
-      if (await saveAll()) return true;
+      if (await saveAll()) return settled.current(), true;
       setStuck(unsavedTabs().map((path) => ({ path, drafted: isTabDrafted(path) })));
       return false;
     };
@@ -191,7 +217,7 @@ export default function App() {
     keepTabs.current = false;
     setTabs([]);
     setActive(null);
-    const picked = await notices.attempt("작업 폴더를 열지 못했습니다", api.pickWorkspace);
+    const picked = await notices.attempt(NOT_OPENED, api.pickWorkspace);
     if (!picked) return void (workspace && reopen(workspace.root));
     setTabs([]); // 고르는 동안 연 것도 닫는다
     setActive(null);
@@ -261,6 +287,7 @@ export default function App() {
     // 남아 있던 위치 파일은 덮지 않는다. 위치를 잃어도 새로 배치하면 되므로 문서는 연다
     if (layout !== null) await notices.attempt("ERD의 배치를 저장하지 못했습니다", () => api.saveDoc(layoutPathOf(path), layout, null));
     docList.edit(addDoc(path, kind)); // 폴더를 다 훑기를 기다리지 않고 연다 (DESIGN 31.1)
+    focusPanel.current = true; // 만들고 바로 쓴다
     openDoc(path);
     return true;
   }
@@ -392,7 +419,7 @@ export default function App() {
   }
 
   /** 가져오기의 알림. 다음 가져오기를 시작하면 지운다. */
-  const setNotice = (text: string) => notices.fail(IMPORT, text, text);
+  const setNotice = (text: string) => notices.keep(IMPORT, text); // 문구에 SQL의 일부가 들어 있어 오류 기록에는 적지 않는다
 
   /** SQL을 DBML로 바꿔 새 문서로 만든다. 열린 문서는 건드리지 않는다 (DESIGN 9). */
   async function importSql(sql: string, source: SqlSource, name: string, signal: AbortSignal) {
@@ -413,6 +440,12 @@ export default function App() {
   // 닫힌 탭을 가리키면 마지막 탭을, 남은 탭이 없으면 평면도를 보여 준다.
   const shown = active === null || tabs.includes(active) ? active : (tabs[tabs.length - 1] ?? null);
   if (shown !== null) dormant.current.delete(shown);
+  const root = workspace?.root;
+  useEffect(() => {
+    if (root === undefined || shown === null) return;
+    settled.current = markOpening(root, shown);
+    return settled.current;
+  }, [root, shown]);
 
   // 저장이 멈춘 탭은 탭 제목에 표시한다. 보고 있지 않은 탭이 멈추면 이름을 들어 한 번 알리고, 그 탭을 보거나 풀리면 지운다
   const stopped = useSyncExternalStore(subscribeDocs, () => tabs.filter((path) => tabStatus(path) === "stopped").join("\0"));
@@ -464,6 +497,7 @@ export default function App() {
         });
       }
       if (command === "sidebar") return showSidebar(!sidebar);
+      if (command === "zoomIn" || command === "zoomOut" || command === "zoomReset") return zoomBy(command);
       if (command === "close") return void (shown !== null && closeTab(shown, true));
       const to = tabFor(command, tabs, shown);
       if (to === undefined || to === shown) return;
@@ -500,7 +534,8 @@ export default function App() {
       {told.map((notice) => (
         <div key={notice.id} className={notice.passing ? "notice" : "notice error"}>
           <span>{notice.text}</span>
-          <button aria-label="알림 닫기" onClick={() => notices.clear(notice.what)}>
+          {notice.action && <button onClick={notice.action.run}>{notice.action.label}</button>}
+          <button className="notice-close" aria-label="알림 닫기" onClick={() => notices.clear(notice.what)}>
             ×
           </button>
         </div>
@@ -508,7 +543,18 @@ export default function App() {
     </div>
   );
 
-  if (workspace === undefined) return null;
+  if (workspace === undefined) {
+    // 느린 드라이브에서 되살리는 동안 빈 창으로 두지 않는다
+    return (
+      <div className="layout">
+        <aside className="sidebar" />
+        <main className="main">
+          {bar}
+          <p className="pane-message">작업 폴더를 여는 중…</p>
+        </main>
+      </div>
+    );
+  }
   if (workspace === null) {
     return (
       <div className="layout wide">
@@ -545,6 +591,12 @@ export default function App() {
         workspace={workspace}
         listing={list.listing}
         reading={list.loading && !list.complete}
+        failed={list.failed}
+        onRetry={() => docList.refresh()}
+        autoCheck={auto}
+        onAutoCheck={(on) => (setAutoCheck(on), setAuto(on ? "on" : "off"))}
+        onZoom={zoomBy}
+        onDiagnostics={() => setDiagnosing(true)}
         docs={docs}
         active={shown}
         query={query}
@@ -557,7 +609,7 @@ export default function App() {
         onCheckUpdate={() => void checkUpdate()}
         onFeedback={() => void notices.attempt("의견 페이지를 열지 못했습니다", api.openFeedbackPage)}
         onLicenses={() => void notices.attempt("라이선스를 열지 못했습니다", api.openLicenses)}
-        onLog={() => void notices.attempt("오류 기록을 열지 못했습니다", api.openLog)}
+        onLog={openLog}
         onOpen={openDoc}
         onCreate={createDoc}
         onPickSql={pickSql}
@@ -608,13 +660,14 @@ export default function App() {
           />
         )}
       </main>
-      {stuck && <QuitDialog docs={stuck} onClose={() => setStuck(null)} />}
+      {stuck && <QuitDialog docs={stuck} onQuit={() => (settled.current(), void api.quit())} onClose={() => setStuck(null)} />}
+      {diagnosing && <DiagnosticsDialog tabs={tabs} docs={list.listing.docs} skipped={list.listing.skipped.length} onClose={() => setDiagnosing(false)} />}
     </div>
   );
 }
 
 /** 저장하지 못한 문서가 있는데 끄려 할 때. 복구본에 남긴 내용은 다음에 켤 때 openDrafts가 연다. */
-function QuitDialog({ docs, onClose }: { docs: { path: string; drafted: boolean }[]; onClose(): void }) {
+function QuitDialog({ docs, onQuit, onClose }: { docs: { path: string; drafted: boolean }[]; onQuit(): void; onClose(): void }) {
   const lost = docs.length === 0 || docs.some((doc) => !doc.drafted);
   return (
     <Modal role="alertdialog" labelledBy="quit-title" onClose={onClose}>
@@ -634,7 +687,7 @@ function QuitDialog({ docs, onClose }: { docs: { path: string; drafted: boolean 
         <button autoFocus onClick={onClose}>
           취소
         </button>
-        <button className={lost ? "danger" : undefined} onClick={() => void api.quit()}>
+        <button className={lost ? "danger" : undefined} onClick={onQuit}>
           저장하지 않고 끄기
         </button>
       </div>

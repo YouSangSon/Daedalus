@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { commandOf, erdCommandOf, isTrashKey, listenShortcuts, onCommand, tabFor } from "./shortcuts";
+import { nextZoom } from "./zoom";
 
 const press = (key: string, code: string, mods: Partial<Record<"ctrlKey" | "metaKey" | "shiftKey" | "altKey", boolean>> = {}) => ({
   key, code, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods,
@@ -59,6 +60,13 @@ test("탭 이동은 평면도를 끼고 돌고, 9는 마지막 탭이다", () =>
   expect([tabFor("next", tabs, null), tabFor("next", tabs, "b"), tabFor("previous", tabs, null)]).toEqual(["a", null, "b"]);
   expect([tabFor("tab1", tabs, "a"), tabFor("tab3", tabs, null), tabFor("tab4", tabs, null), tabFor("tab9", tabs, null)]).toEqual([null, "b", undefined, "b"]);
   expect(tabFor("save", tabs, null)).toBe(undefined);
+});
+
+test("확대는 자판마다 다른 + 자리에서 듣고, 그림 편집기 안에서는 넘긴다", () => {
+  const cmd = { metaKey: true };
+  expect([commandOf(press("=", "Equal", cmd), true), commandOf(press("+", "Equal", { ...cmd, shiftKey: true }), true), commandOf(press("+", "BracketRight", { ctrlKey: true }), false)]).toEqual(["zoomIn", "zoomIn", "zoomIn"]);
+  expect([commandOf(press("-", "Minus", cmd), true), commandOf(press("0", "Digit0", cmd), true), commandOf(press("-", "Minus"), true)]).toEqual(["zoomOut", "zoomReset", null]);
+  expect([nextZoom(1, "zoomIn"), nextZoom(2, "zoomIn"), nextZoom(0.8, "zoomOut"), nextZoom(1.5, "zoomReset")]).toEqual([1.1, 2, 0.8, 1]);
 });
 
 test("숫자패드는 NumLock이 켜졌을 때만 탭을 옮긴다", () => {

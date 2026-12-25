@@ -441,6 +441,8 @@ pub struct Listing {
     pub docs: Vec<DocEntry>,
     /// 하위 어딘가에 문서가 있는 폴더와 빈 폴더(점으로 시작하지 않는 항목이 없음)만. 코드 저장소의 폴더로 트리가 차지 않게 한다.
     pub folders: Vec<String>,
+    /// 권한이 없는 등으로 읽지 못한 폴더. 말없이 빼면 문서가 지워진 것처럼 보인다.
+    pub skipped: Vec<String>,
 }
 
 fn doc_kind(name: &str) -> Option<DocKind> {
@@ -474,8 +476,14 @@ pub fn list_docs_at(root: &Path, max_depth: usize) -> io::Result<Listing> {
             if file_type.is_dir() {
                 if depth < max_depth && !SKIP_DIRS.contains(&name.as_str()) {
                     // 읽을 수 없거나 훑는 사이 사라진 폴더 하나 때문에 목록 전체를 잃지 않는다
-                    let Ok((sub_docs, sub_visible, sub_listed)) = walk(root, &entry.path(), depth + 1, max_depth, out) else {
-                        continue;
+                    let (sub_docs, sub_visible, sub_listed) = match walk(root, &entry.path(), depth + 1, max_depth, out) {
+                        Ok(found) => found,
+                        Err(e) => {
+                            if e.kind() != io::ErrorKind::NotFound {
+                                out.skipped.push(rel());
+                            }
+                            continue;
+                        }
                     };
                     // 빈 폴더를 품은 폴더도 넣는다. 그래야 그 폴더를 골라 새 문서를 만들 수 있다.
                     if sub_docs || !sub_visible || sub_listed {
@@ -493,10 +501,11 @@ pub fn list_docs_at(root: &Path, max_depth: usize) -> io::Result<Listing> {
         }
         Ok((has_docs, has_visible, has_listed))
     }
-    let mut listing = Listing { docs: Vec::new(), folders: Vec::new() };
+    let mut listing = Listing { docs: Vec::new(), folders: Vec::new(), skipped: Vec::new() };
     walk(root, root, 0, max_depth, &mut listing)?;
     listing.docs.sort_by(|a, b| a.path.cmp(&b.path));
     listing.folders.sort();
+    listing.skipped.sort();
     Ok(listing)
 }
 
@@ -1507,7 +1516,9 @@ pub(crate) mod tests {
         lock(&root, 0o000);
         let whole = list_docs_at(&root, MAX_DEPTH);
         lock(&root, 0o755);
-        assert_eq!(partial.unwrap().docs.len(), 1);
+        let partial = partial.unwrap();
+        assert_eq!(partial.docs.len(), 1);
+        assert_eq!(partial.skipped, ["locked"]); // 말없이 빼지 않는다
         assert!(whole.is_err());
     }
 

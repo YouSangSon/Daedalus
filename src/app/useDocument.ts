@@ -16,7 +16,7 @@ export type DocState =
   | { status: "loading" }
   | { status: "loadFailed"; message: string }
   // initial이 null이면 파일이 없다. revision이 바뀌면 편집기를 새로 마운트한다.
-  | { status: "open"; initial: string | null; revision: number; problem: SyncProblem | null };
+  | { status: "open"; initial: string | null; revision: number; problem: SyncProblem | null; readOnly?: boolean };
 
 /** saved는 디스크에 쓴 뒤에만 나온다. stopped: 사용자가 봐야 하는 이유로 저장하지 못하고 있다 */
 export type SaveStatus = "saved" | "saving" | "stopped";
@@ -61,6 +61,7 @@ export class DocController {
   private saving: Promise<void> | null = null;
   private waited: Promise<void> = Promise.resolve(); // 저장이 끝나거나 너무 오래 걸린다고 알리면 풀린다
   private release = () => {};
+  private readOnly = false; // 디스크의 파일을 쓸 수 없다
   private replacing = false; // 다음 저장이 사용자가 본 적 없는 디스크 내용을 덮는다
   private leaving = false; // 디스크 내용을 불러오려고 내 내용을 남기는 중
   private frozen = false; // 파일을 옮기거나 지우는 동안과 그 뒤. 옛 경로에 저장하지 않는다 (DESIGN 26.1)
@@ -424,6 +425,7 @@ export class DocController {
   private adopt(snapshot: DocSnapshot | null, draft?: Draft) {
     this.base = snapshot?.version ?? null;
     this.disk = snapshot?.text ?? null;
+    this.readOnly = snapshot?.readOnly ?? false;
     this.replacing = false;
     this.pending = draft?.text ?? null;
     this.initial = draft?.text ?? this.disk;
@@ -432,7 +434,7 @@ export class DocController {
   }
 
   private setOpen(problem: SyncProblem | null) {
-    this.set({ status: "open", initial: this.initial, revision: this.revision, problem });
+    this.set({ status: "open", initial: this.initial, revision: this.revision, problem, ...(this.readOnly && { readOnly: true }) });
   }
 
   private set(state: DocState) {

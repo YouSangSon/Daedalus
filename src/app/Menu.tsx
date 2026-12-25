@@ -27,6 +27,10 @@ interface Props {
 
 const EDGE = 8;
 
+let lastOpener: HTMLElement | null = null;
+/** 지금 초점이 있는 곳. 메뉴 항목이면 곧 사라지므로 그 메뉴를 연 단추다. */
+export const focusOrigin = () => (document.activeElement?.closest(".menu") ? lastOpener : (document.activeElement as HTMLElement | null));
+
 export function Menu({ at, label, align = "left", role = "menu", onClose, children }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<CSSProperties>({ visibility: "hidden", left: 0, top: 0 });
@@ -44,6 +48,7 @@ export function Menu({ at, label, align = "left", role = "menu", onClose, childr
   useLayoutEffect(() => {
     if (!placed) return;
     const menu = ref.current!;
+    lastOpener = at.opener;
     (menu.querySelector<HTMLElement>("button:not(:disabled)") ?? menu).focus(); // 모두 꺼져 있어도 Esc를 받는다
     return () => {
       // WebKit은 단추를 눌러도 초점을 주지 않아, 연 단추를 직접 기억한다. 그 사이 다른 칸이 초점을 받았으면 뺏지 않는다
@@ -57,6 +62,14 @@ export function Menu({ at, label, align = "left", role = "menu", onClose, childr
     if (e.key === "Escape" || (e.key === "Tab" && role === "menu")) {
       e.preventDefault();
       onClose();
+      return;
+    }
+    if (e.key === "Tab") {
+      // 메뉴가 떠 있는 채로 초점이 뒤로 나가지 않게, 단추와 고르는 칸 사이를 돈다
+      e.preventDefault();
+      const stops = [...ref.current!.querySelectorAll<HTMLElement>("button:not(:disabled), select:not(:disabled), input:not(:disabled)")];
+      const from = stops.indexOf(document.activeElement as HTMLElement);
+      stops[from < 0 && e.shiftKey ? stops.length - 1 : (from + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]?.focus();
       return;
     }
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
