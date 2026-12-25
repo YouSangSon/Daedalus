@@ -5,7 +5,7 @@ import { delimiter, dirname, join, parse, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { callTool, git as serverGit, gitPath, handle, problemOf, replace, versionsDir, windowsNameOk, workspaceFrom } from "./server.mjs";
+import { callTool, git as serverGit, gitPath, handle, historyDir, problemOf, replace, versionsDir, windowsNameOk, workspaceFrom } from "./server.mjs";
 
 let root, history; // history: 이전 버전을 시험 폴더에 남겨 사용자의 앱 데이터를 건드리지 않는다
 beforeEach(() => {
@@ -98,6 +98,16 @@ it("이전 버전의 자리가 앱과 같다", () => {
   if (process.platform !== "win32") expect(versionsDir("/data/history", "/ws/한글 폴더", "db/a.dbml")).toBe("/data/history/ws/한글 폴더/db/a.dbml");
   expect(versionsDir("C:\\app\\history", "d:\\ws", "db/a.dbml", win32)).toBe("C:\\app\\history\\D%3A\\ws\\db\\a.dbml");
   expect(versionsDir("C:\\app\\history", "\\\\srv-1\\share\\ws", "a.dbml", win32)).toBe("C:\\app\\history\\%5C%5CSRV%2D1%5CSHARE\\ws\\a.dbml");
+});
+
+it("이전 버전은 로밍되지 않는 폴더에 둔다", () => {
+  expect(historyDir("win32", { APPDATA: "/roaming", LOCALAPPDATA: "/local" })).toBe(join("/local", "com.daedalus.desktop/history"));
+});
+
+it("죽은 프로그램이 남긴 잠금에 막히지 않고, 저장한 뒤 잠금을 남기지 않는다", async () => {
+  writeFileSync(join(root, ".~a.dbml.lock"), "");
+  const saved = await call("save_document", { path: "a.dbml", text: USERS });
+  expect([saved.error, file("a.dbml"), readdirSync(root)]).toEqual([false, USERS, ["a.dbml"]]);
 });
 
 it("임시 파일은 앱이 치울 수 있는 이름으로 쓰고, 남아 있던 것에 걸리지 않는다", async () => {

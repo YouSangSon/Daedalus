@@ -10,6 +10,8 @@ export type DocKind = "erd" | "board" | "drawio";
 export interface DocEntry {
   path: string;
   kind: DocKind;
+  /** OneDrive나 iCloud에만 있어, 읽으면 내려받는다 */
+  onlineOnly?: boolean;
 }
 export interface Listing {
   docs: DocEntry[];

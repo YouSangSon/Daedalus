@@ -341,3 +341,7 @@ select:where(:not(.excalidraw *)) { font: inherit; color: inherit; padding: 3px 
 /* "아래의 공용 저장소에서 설치하세요"는 숨긴 단추를 가리켜서 바꿔 쓴다 */
 .excalidraw .library-menu-items__no-items__hint { font-size: 0; }
 .excalidraw .library-menu-items__no-items__hint::after { content: "캔버스에서 고른 도형을 여기에 추가하거나, 위의 ⋮ 메뉴에서 라이브러리 파일을 여세요."; font-size: 0.75rem; }
+
+/* 오래된 웹뷰의 안내(index.html). 이 파일이 쓰는 light-dark()를 모르는 웹뷰에서만 보인다 */
+#too-old { margin: 0; padding: 12px 16px; background: #fff5d6; color: #16243a; font: 14px/1.5 sans-serif; }
+@supports (color: light-dark(#fff, #000)) { #too-old { display: none; } }

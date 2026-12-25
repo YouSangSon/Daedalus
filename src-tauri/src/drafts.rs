@@ -99,7 +99,48 @@ pub fn list_drafts_at(recovery: &Path, root: &Path) -> Result<Vec<String>, Strin
 }
 
 fn recovery_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("recovery"))
+    private_dir(app, "recovery")
+}
+
+/// 문서 내용이 든 폴더의 자리. Windows의 로밍 폴더에 두면 회사 서버나 다른 PC로 복사될 수 있어 이 컴퓨터에만 있는 폴더를 쓴다.
+/// MCP 서버(mcp/server.mjs의 historyDir)도 같은 자리를 쓴다.
+pub(crate) fn private_dir(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
+    Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join(name))
+}
+
+/// 0.1.6까지 Windows의 로밍 폴더에 두던 것을 옮긴다. 다른 운영체제에서는 두 자리가 같다.
+pub(crate) fn leave_roaming(app: &AppHandle, name: &str) {
+    let Ok((from, to)) = app.path().app_data_dir().map_err(|e| e.to_string()).and_then(|old| Ok((old.join(name), private_dir(app, name)?))) else { return };
+    if from != to {
+        if let Err(e) = move_into(&from, &to) {
+            crate::log::write(&format!("{name}을 로밍되지 않는 폴더로 다 옮기지 못했습니다. 다음에 켤 때 다시 합니다: {e}"));
+        }
+    }
+}
+
+/// 이미 있는 것은 덮지 않는다. 회사가 로밍 폴더를 다른 드라이브로 돌려 두면 이름 바꾸기가 되지 않아 복사한다.
+fn move_into(from: &Path, to: &Path) -> io::Result<()> {
+    if !from.exists() {
+        return Ok(());
+    }
+    if !to.exists() {
+        create_private_dir(to.parent().expect("앱 데이터 폴더 안이다")).map_err(io::Error::other)?;
+        if fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+    }
+    if from.is_dir() {
+        create_private_dir(to).map_err(io::Error::other)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            move_into(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return fs::remove_dir(from);
+    }
+    if !to.exists() {
+        write_atomic(to, fs::read(from)?, || Ok(true))?; // 복사하다 꺼져도 반쪽이 남지 않게
+    }
+    fs::remove_file(from)
 }
 
 #[tauri::command]
@@ -128,6 +169,23 @@ mod tests {
     use crate::workspace::tests::temp_root;
 
     #[test]
+    fn moving_out_of_roaming_merges_and_never_overwrites() {
+        let dir = temp_root();
+        let (from, to) = (dir.join("old/history"), dir.join("new/history"));
+        let write = |base: &Path, rel: &str, text: &str| {
+            fs::create_dir_all(base.join(rel).parent().unwrap()).unwrap();
+            fs::write(base.join(rel), text).unwrap();
+        };
+        write(&from, "ws/a.dbml/1/doc.dbml", "a1");
+        write(&from, "ws/b.dbml/1/doc.dbml", "옛것");
+        write(&to, "ws/b.dbml/1/doc.dbml", "새것"); // MCP 서버가 먼저 썼다
+        move_into(&from, &to).unwrap();
+        move_into(&from, &to).unwrap(); // 옮길 것이 없어도 된다
+        let read = |rel: &str| fs::read_to_string(to.join(rel)).unwrap();
+        assert_eq!((read("ws/a.dbml/1/doc.dbml"), read("ws/b.dbml/1/doc.dbml"), from.exists()), ("a1".into(), "새것".into(), false));
+    }
+
+    #[test]
     fn draft_round_trip_keeps_the_text_and_stays_private() {
         let tmp = temp_root();
         let (recovery, root) = (tmp.join("recovery"), Path::new("/ws/한글 폴더"));
@@ -142,7 +200,7 @@ mod tests {
         assert!(draft.saved_at > 1_700_000_000_000);
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&recovery).unwrap().permissions()) & 0o777, 0o700);
-        fs::write(place_of(&recovery, root).join("a/.c.dbml.daedalus-tmp"), "").unwrap();
+        fs::write(place_of(&recovery, root).join("a/.~c.dbml.1.tmp"), "").unwrap();
         assert_eq!(list_drafts_at(&recovery, root).unwrap(), vec!["a/b.dbml", "a/b.dbml.layout.json"]);
         clear_draft_at(&recovery, root, "a/b.dbml").unwrap();
         assert_eq!(read_draft_at(&recovery, root, "a/b.dbml").unwrap(), None);

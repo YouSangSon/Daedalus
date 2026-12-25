@@ -25,9 +25,13 @@ pub enum DocKind {
 }
 
 #[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct DocEntry {
     pub path: String,
     pub kind: DocKind,
+    /// OneDrive나 iCloud에만 있는 파일. 읽으면 내려받으므로 미리 보기에서 읽지 않는다.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub online_only: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -302,7 +306,7 @@ fn write_atomic_with(
 ) -> io::Result<Option<String>> {
     let dir = path.parent().expect("resolve가 만든 경로에는 부모 폴더가 있다");
     let name = path.file_name().expect("resolve가 파일 이름을 확인했다").to_string_lossy();
-    let tmp = dir.join(format!(".{name}.daedalus-tmp"));
+    let tmp = dir.join(format!(".~{name}.{}.tmp", std::process::id())); // OneDrive와 Dropbox가 올리지 않는 모양이다
     let written = (|| {
         #[cfg(target_os = "macos")]
         ensure_replaceable(path)?;
@@ -319,6 +323,7 @@ fn write_atomic_with(
         flush(&file, &full_sync)?;
         drop(file);
         let version = version_of(&fs::metadata(&tmp)?)?;
+        let _lock = ReplaceLock::take(path);
         Ok(replace(&tmp, path, may_replace)?.then_some(version))
     })();
     match written {
@@ -417,6 +422,36 @@ fn sync_unsupported(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOTTY | libc::EINVAL))
 }
 
+/// 앱과 MCP 서버가 "그대로인지 확인하고 바꿔 넣기" 사이에 서로 끼어들지 않게 둘이 같은 이름으로 만드는 파일(mcp/server.mjs의 lockReplace).
+/// 없으면 둘 다 저장했다고 답하고 한쪽 내용이 사라진다. 바꿔 넣는 잠깐만 쥐므로 2초가 지나도 있으면 죽은 프로세스가 남긴 것으로 보고 치운다.
+/// shortcut: 셋이 함께 기다리다 남은 것을 치우면 남의 새 잠금을 지울 수 있다. 쓰는 프로그램이 늘면 운영체제의 파일 잠금을 쓴다
+struct ReplaceLock(PathBuf);
+impl ReplaceLock {
+    /// 만들지 못하면 None이고, 저장은 잠금 없이 이어 간다.
+    fn take(path: &Path) -> Option<Self> {
+        let lock = path.with_file_name(format!(".~{}.lock", path.file_name()?.to_string_lossy()));
+        let started = std::time::Instant::now();
+        loop {
+            match fs::File::create_new(&lock) {
+                Ok(_) => return Some(Self(lock)),
+                // Windows는 지우는 중인 파일의 자리에 만들면 접근 거부로 답한다
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied) => {
+                    if started.elapsed() > std::time::Duration::from_secs(2) {
+                        fs::remove_file(&lock).ok()?;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+}
+impl Drop for ReplaceLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// Windows에서는 백신이나 동기화 프로그램이 방금 쓴 파일을 잠깐 열고 있으면 rename이 거절된다. 짧게 다시 해 본다.
 /// 기다리는 사이 원본이 바뀔 수 있어 시도마다 `may_replace`를 먼저 부른다.
 fn replace(from: &Path, to: &Path, may_replace: impl Fn() -> io::Result<bool>) -> io::Result<bool> {
@@ -457,6 +492,37 @@ fn doc_kind(name: &str) -> Option<DocKind> {
     }
 }
 
+/// 강제 종료로 남은 우리 파일의 이름인가. `.~문서.<pid>.tmp`, `.~문서.lock`, 0.1.6까지의 `.문서.daedalus-tmp`다.
+fn is_leftover(name: &str) -> bool {
+    let temp = |n: &'_ str| n.strip_suffix(".tmp")?.rsplit_once('.').filter(|(_, pid)| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())).map(|(doc, _)| doc.len());
+    let doc = match name.strip_prefix(".~") {
+        Some(n) => temp(n).map(|end| &n[..end]).or_else(|| n.strip_suffix(".lock")),
+        None => name.strip_prefix('.').and_then(|n| n.strip_suffix(".daedalus-tmp")),
+    };
+    doc.is_some_and(|doc| doc_kind(doc.strip_suffix(LAYOUT).unwrap_or(doc)).is_some())
+}
+
+/// 하루가 지난 것만 지운다. 지금 저장하고 있는 것을 건드리지 않는다.
+fn sweep_leftover(entry: &fs::DirEntry) {
+    let old = |meta: fs::Metadata| meta.is_file() && meta.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(24 * 60 * 60)));
+    if is_leftover(&entry.file_name().to_string_lossy()) && entry.metadata().is_ok_and(old) {
+        let _ = fs::remove_file(entry.path());
+    }
+}
+
+/// 내용이 이 컴퓨터에 없고 읽을 때 내려받는 파일인가. 메타데이터만 보므로 내려받지 않는다.
+fn is_online_only(meta: &fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    return std::os::macos::fs::MetadataExt::st_flags(meta) & 0x4000_0000 != 0; // SF_DATALESS
+    #[cfg(windows)]
+    return std::os::windows::fs::MetadataExt::file_attributes(meta) & (0x0040_0000 | 0x0004_0000 | 0x1000) != 0; // RECALL_ON_DATA_ACCESS, RECALL_ON_OPEN, OFFLINE
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
 pub fn list_docs_at(root: &Path, max_depth: usize) -> io::Result<Listing> {
     /// 돌려주는 값: (하위에 문서가 있음, 점으로 시작하지 않는 항목이 있음, 목록에 넣은 하위 폴더가 있음)
     fn walk(root: &Path, dir: &Path, depth: usize, max_depth: usize, out: &mut Listing) -> io::Result<(bool, bool, bool)> {
@@ -465,6 +531,7 @@ pub fn list_docs_at(root: &Path, max_depth: usize) -> io::Result<Listing> {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') {
+                sweep_leftover(&entry);
                 continue;
             }
             has_visible = true;
@@ -495,7 +562,7 @@ pub fn list_docs_at(root: &Path, max_depth: usize) -> io::Result<Listing> {
                 continue;
             }
             if let Some(kind) = doc_kind(&name) {
-                out.docs.push(DocEntry { path: rel(), kind });
+                out.docs.push(DocEntry { path: rel(), kind, online_only: entry.metadata().is_ok_and(|meta| is_online_only(&meta)) });
                 has_docs = true;
             }
         }
@@ -1058,7 +1125,7 @@ pub(crate) mod tests {
         let outside = temp_root();
         write(&outside, "real.dbml", "original");
         std::os::unix::fs::symlink(outside.join(""), root.join("dir")).unwrap();
-        std::os::unix::fs::symlink(outside.join("real.dbml"), root.join(TMP_FOR_A)).unwrap();
+        std::os::unix::fs::symlink(outside.join("real.dbml"), root.join(tmp_for_a())).unwrap();
         assert!(read_doc_at(&root, "dir/real.dbml").is_err());
         assert!(save_doc_at(&root, "dir/new.dbml", "x", None).is_err());
         assert!(!outside.join("new.dbml").exists());
@@ -1168,7 +1235,7 @@ pub(crate) mod tests {
         };
         run("chmod", &["+a", "everyone deny delete"]);
         run("chmod", &["+a", "group:_www deny read"]);
-        fs::hard_link(root.join("secret"), root.join(TMP_FOR_A)).unwrap();
+        fs::hard_link(root.join("secret"), root.join(tmp_for_a())).unwrap();
         let before = run("ls", &["-le"]);
         let version = read_doc_at(&root, "a.dbml").unwrap().unwrap().version;
         assert!(save_doc_at(&root, "a.dbml", "new", Some(&version)).is_err());
@@ -1178,8 +1245,111 @@ pub(crate) mod tests {
         saved_version(save_doc_at(&root, "a.dbml", "new", Some(&version)).unwrap());
         assert_eq!(fs::read_to_string(root.join("secret")).unwrap(), "secret");
     }
+    /// 줄마다 같은 숫자를 적은 큰 문서. 한 줄이라도 다르면 쓰다 만 것이다.
+    fn numbered(n: u64) -> String {
+        format!("// {n}\n").repeat(20_000)
+    }
+    fn number_in(text: &str) -> u64 {
+        text.lines().next().and_then(|line| line.strip_prefix("// ")?.parse().ok()).expect("첫 줄에 숫자가 있다")
+    }
+
+    /// 아래 시험이 따로 띄우는 프로세스. a.dbml의 숫자를 하나씩 올려 저장한다. DAEDALUS_SAVES만큼 저장하면 끝난다.
+    #[test]
+    #[ignore = "다른 시험이 띄운다"]
+    fn child_that_keeps_saving() {
+        let Ok(root) = std::env::var("DAEDALUS_CHILD_ROOT") else { return };
+        let mut left: u64 = std::env::var("DAEDALUS_SAVES").map_or(u64::MAX, |n| n.parse().unwrap());
+        while left > 0 {
+            let Ok(Some(doc)) = read_doc_at(Path::new(&root), "a.dbml") else { continue }; // 읽는 동안 계속 바뀌면 다시 읽는다
+            if left != u64::MAX {
+                std::thread::sleep(std::time::Duration::from_millis(5)); // 다른 쪽도 저장할 틈
+            }
+            if let SaveResult::Saved { .. } = save_doc_at(Path::new(&root), "a.dbml", numbered(number_in(&doc.text) + 1), Some(&doc.version)).unwrap() {
+                left -= 1;
+            }
+        }
+    }
+
+    /// 쉬지 않고 저장하는 앱을 아무 때나 강제로 끝내도 문서는 옛 내용이나 새 내용 그대로다. 200번은 `DAEDALUS_KILLS=200`으로 돌린다.
+    #[test]
+    fn killing_the_app_while_it_saves_never_leaves_half_a_document() {
+        let root = temp_root();
+        write(&root, "a.dbml", &numbered(0));
+        let kills: u32 = std::env::var("DAEDALUS_KILLS").map_or(10, |n| n.parse().unwrap());
+        let read = || fs::read_to_string(root.join("a.dbml")).unwrap();
+        for _ in 0..kills {
+            let before = number_in(&read());
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "workspace::tests::child_that_keeps_saving"])
+                .env("DAEDALUS_CHILD_ROOT", &*root)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            while number_in(&read()) == before {
+                assert!(child.try_wait().unwrap().is_none(), "저장하지 못하고 끝났습니다");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let nanos = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_nanos();
+            std::thread::sleep(std::time::Duration::from_micros(u64::from(nanos / 1000 % 20_000)));
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let text = read();
+            assert_eq!(text, numbered(number_in(&text)));
+        }
+    }
+
     #[cfg(unix)]
-    const TMP_FOR_A: &str = ".a.dbml.daedalus-tmp";
+    fn tmp_for_a() -> String {
+        format!(".~a.dbml.{}.tmp", std::process::id())
+    }
+
+    #[test]
+    fn only_our_old_leftovers_are_swept() {
+        let root = temp_root();
+        let ours = [".~a.dbml.123.tmp", ".~a.dbml.layout.json.123.tmp", ".~그림.drawio.lock", ".b.excalidraw.daedalus-tmp"];
+        let others = [".~a.dbml.tmp", ".~a.docx.123.tmp", ".~lock.a.dbml#", ".a.dbml.tmp", ".~.tmp", "~a.dbml.123.tmp", ".env"];
+        let yesterday = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+        for name in ours.iter().chain(&others) {
+            write(&root, name, "x");
+            fs::File::options().write(true).open(root.join(name)).unwrap().set_modified(yesterday).unwrap();
+        }
+        write(&root, ".~now.dbml.9.tmp", "지금 저장하는 중");
+        list_docs_at(&root, 1).unwrap();
+        let mut left: Vec<_> = fs::read_dir(&*root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let mut expected: Vec<_> = others.iter().chain(&[".~now.dbml.9.tmp"]).map(ToString::to_string).collect();
+        left.sort();
+        expected.sort();
+        assert_eq!(left, expected);
+    }
+
+    /// 두 프로세스가 같은 문서를 저장해도 "저장됨"으로 답한 것은 모두 남는다.
+    #[test]
+    fn two_programs_never_both_save_over_each_other() {
+        const SAVES: u64 = 30;
+        let root = temp_root();
+        write(&root, "a.dbml", &numbered(0));
+        let save = || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "workspace::tests::child_that_keeps_saving"])
+                .envs([("DAEDALUS_CHILD_ROOT", root.as_os_str()), ("DAEDALUS_SAVES", SAVES.to_string().as_ref())])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let children = [save(), save()];
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        assert_eq!(number_in(&fs::read_to_string(root.join("a.dbml")).unwrap()), 2 * SAVES);
+    }
+
+    #[test]
+    fn a_lock_left_by_a_dead_program_does_not_stop_saving() {
+        let root = temp_root();
+        write(&root, ".~a.dbml.lock", "");
+        saved_version(save_doc_at(&root, "a.dbml", "new", None).unwrap());
+        assert!(!root.join(".~a.dbml.lock").exists());
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1456,9 +1626,9 @@ pub(crate) mod tests {
         assert_eq!(
             docs,
             vec![
-                DocEntry { path: "orders.dbml".into(), kind: DocKind::Erd },
-                DocEntry { path: "sketches/flow.excalidraw".into(), kind: DocKind::Board },
-                DocEntry { path: "sketches/infra.drawio".into(), kind: DocKind::Drawio },
+                DocEntry { path: "orders.dbml".into(), kind: DocKind::Erd, online_only: false },
+                DocEntry { path: "sketches/flow.excalidraw".into(), kind: DocKind::Board, online_only: false },
+                DocEntry { path: "sketches/infra.drawio".into(), kind: DocKind::Drawio, online_only: false },
             ]
         );
     }

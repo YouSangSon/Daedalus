@@ -272,7 +272,7 @@ fn move_at(history: &Path, root: &Path, from: &str, to: &str) -> Result<(), Stri
 }
 
 fn history_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("history"))
+    crate::drafts::private_dir(app, "history")
 }
 
 fn ms(time: SystemTime) -> u64 {
@@ -317,9 +317,13 @@ pub fn after_move(app: &AppHandle, root: &Path, from: &str, to: &str) {
 /// 앱을 켤 때와 그 뒤 하루마다 뒤에서 정리한다. 며칠씩 켜 두어도 지난 내용이 쌓이지 않는다.
 pub fn clean_up(app: &AppHandle) {
     if let Ok(history) = history_dir(app) {
-        std::thread::spawn(move || loop {
-            purge(&history, now());
-            std::thread::sleep(Duration::from_millis(DAY));
+        let app = app.clone();
+        std::thread::spawn(move || {
+            crate::drafts::leave_roaming(&app, "history");
+            loop {
+                purge(&history, now());
+                std::thread::sleep(Duration::from_millis(DAY));
+            }
         });
     }
 }

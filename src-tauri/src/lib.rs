@@ -295,6 +295,7 @@ pub fn run() {
             if let Some(Err(e)) = app.get_webview_window("main").map(|window| watch_screen(&window)) {
                 log::write(&format!("화면 프로세스를 지켜보지 못합니다: {e}"));
             }
+            drafts::leave_roaming(app.handle(), "recovery"); // 화면이 복구본을 찾기 전에
             history::clean_up(app.handle());
             Ok(())
         })

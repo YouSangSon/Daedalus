@@ -123,7 +123,12 @@ async function saveDoc(root, rel, text, baseVersion) {
       await file.close();
     }
     const version = await diskVersion(tmp); // rename은 수정 시각을 바꾸지 않는다
-    await replace(tmp, path, check);
+    const lock = await lockReplace(path);
+    try {
+      await replace(tmp, path, check);
+    } finally {
+      if (lock) await fs.rm(lock, { force: true }).catch(() => {});
+    }
     // 폴더까지 써야 직후에 전원이 꺼져도 바뀐 이름이 남는다. 이미 바꿔 넣었으므로 실패해도 저장은 된 것이다
     if (!isWindows) await syncDir(dirname(path)).catch((e) => console.error(`폴더 fsync 실패(저장은 완료): ${e.message}`));
     return version;
@@ -151,11 +156,28 @@ async function syncDir(dir) {
   await handle.sync().finally(() => handle.close());
 }
 
+/**
+ * 앱과 이 서버가 "그대로인지 확인하고 바꿔 넣기" 사이에 서로 끼어들지 않게 같은 이름의 파일을 만든다(src-tauri/src/workspace.rs의 ReplaceLock).
+ * 없으면 둘 다 저장했다고 답하고 한쪽 내용이 사라진다. 2초가 지나도 있으면 죽은 프로세스가 남긴 것이다. 만들지 못하면 null이고 잠금 없이 이어 간다.
+ */
+async function lockReplace(path) {
+  const lock = join(dirname(path), `.~${basename(path)}.lock`);
+  for (let end = Date.now() + 2000; ; ) {
+    try {
+      await (await fs.open(lock, "wx")).close();
+      return lock;
+    } catch (e) {
+      if (e.code !== "EEXIST" && !(isWindows && e.code === "EPERM")) return null;
+      if (Date.now() > end && !(await fs.rm(lock).then(() => true, () => false))) return null;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  }
+}
+
 /** Windows에서는 백신 등이 파일을 잠깐 열고 있으면 rename이 거절된다. 짧게 다시 해 보고, 그 사이 바뀌었을 수 있어 매번 먼저 확인한다. */
 export async function replace(from, to, check, windows = isWindows) {
   for (let tries = windows ? 5 : 0; ; tries--) {
     await check();
-    // shortcut: 이 확인과 rename 사이에 앱이 저장하면 덮어쓴다, 실제로 겪으면 앱과 함께 쓰는 잠금 파일을 둔다
     try {
       return await fs.rename(from, to);
     } catch (e) {
@@ -167,12 +189,12 @@ export async function replace(from, to, check, windows = isWindows) {
 
 // ---- 이전 버전. 앱과 같은 자리에 같은 모양으로 남겨, 앱의 문서 메뉴에서 되돌릴 수 있게 한다(src-tauri/src/history.rs) ----
 
-/** 앱 데이터 폴더의 history. Tauri의 app_data_dir과 같은 자리다. */
-function historyDir() {
-  const { APPDATA, XDG_DATA_HOME } = process.env;
-  const data = isWindows
-    ? APPDATA || join(homedir(), "AppData/Roaming")
-    : process.platform === "darwin"
+/** 앱 데이터 폴더의 history. Tauri의 app_local_data_dir과 같은 자리다(src-tauri/src/drafts.rs의 private_dir). */
+export function historyDir(platform = process.platform, env = process.env) {
+  const { LOCALAPPDATA, XDG_DATA_HOME } = env;
+  const data = platform === "win32"
+    ? LOCALAPPDATA || join(homedir(), "AppData/Local")
+    : platform === "darwin"
       ? join(homedir(), "Library/Application Support")
       : XDG_DATA_HOME || join(homedir(), ".local/share");
   return join(data, "com.daedalus.desktop/history");
