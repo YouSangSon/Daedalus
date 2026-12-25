@@ -39,7 +39,7 @@ same-file = "1"
 tauri-plugin-single-instance = "2"
 webview2-com = "0.39"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-windows-version = "0.1"
+windows-version = "0.101"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
