@@ -2,6 +2,7 @@
 // 따옴표 없이 적은 enum('a','b')에서 안쪽 따옴표를 버려 MySQL이 읽지 못하는 enum(a,b)를 만든다.
 import type { NormalizedModel, Parser } from "@dbml/core";
 import { Compiler, DEFAULT_ENTRY, MemoryProjectLayout, SyntaxTokenKind as Kind } from "@dbml/parse";
+import { partialOverflow } from "./parse.ts";
 
 const PLAIN = /^-?\d+(\.\d+)?$/;
 /** double로 바꾸면 값이 달라질 수 있는 숫자인가. 유효 숫자 15자리까지는 언제나 그대로다 */
@@ -11,7 +12,10 @@ export const losesDigits = (number: string) => PLAIN.test(number) && number.repl
 function quoteExact(dbml: string): string {
   const layout = new MemoryProjectLayout();
   layout.setSource(DEFAULT_ENTRY, dbml);
-  const tokens = new Compiler(layout).parse.tokens(DEFAULT_ENTRY);
+  const compiler = new Compiler(layout);
+  const large = partialOverflow(compiler);
+  if (large) throw { diags: [{ message: large.message, location: { start: large.from } }] }; // describeError가 읽는 모양이다
+  const tokens = compiler.parse.tokens(DEFAULT_ENTRY);
   const is = (i: number, kind: Kind) => tokens[i]?.kind === kind;
   let out = "";
   let last = 0;

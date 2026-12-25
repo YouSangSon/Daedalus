@@ -26,7 +26,7 @@ export interface DbmlDiagnostic {
 // partial을 펼쳐 생기는 열과 관계의 상한. 몇 KB짜리 문서가 수백만 열이 되면, 평면도가 미리보기를 그리려고 읽는 것만으로 화면이 죽는다.
 // 표 1000개에 열 50개짜리 partial을 넣은 만큼이다. 테이블에 직접 적은 열은 세지 않는다
 const MAX_PARTIAL_COLUMNS = 50_000;
-const MAX_PARTIAL_REFS = 10_000;
+const MAX_PARTIAL_REFS = 5_000; // 컴파일러가 관계를 서로 견주어, 2만 개면 1분 넘게 걸린다
 
 export type ParseResult = { ok: true; model: ErdModel } | { ok: false; diagnostics: DbmlDiagnostic[] };
 
@@ -34,16 +34,8 @@ export function parseDbml(text: string): ParseResult {
   const layout = new MemoryProjectLayout();
   layout.setSource(DEFAULT_ENTRY, text);
   const compiler = new Compiler(layout);
-  // 컴파일러의 줄·칸은 0부터 센다.
-  const range = ({ startPos, endPos }: Pick<SyntaxNode, "startPos" | "endPos">) => ({
-    from: { line: startPos.line + 1, column: startPos.column + 1 },
-    to: { line: endPos.line + 1, column: endPos.column + 1 },
-  });
-  const large = tooManyPartials(compiler);
-  if (large) {
-    const message = `TablePartial을 펼치면 열이나 관계가 너무 많습니다(열 ${MAX_PARTIAL_COLUMNS}개, 관계 ${MAX_PARTIAL_REFS}개까지). partial의 열이나 partial을 쓰는 테이블을 줄여 주세요`;
-    return { ok: false, diagnostics: [{ ...range(large), message }] };
-  }
+  const large = partialOverflow(compiler);
+  if (large) return { ok: false, diagnostics: [large] };
   const errors = compiler.parse.errors(DEFAULT_ENTRY);
   if (errors.length > 0) {
     const multiFile = multiFileError(errors);
@@ -132,6 +124,20 @@ export function parseDbml(text: string): ParseResult {
   const views = db.diagramViews.map((v) => resolveView(v.name, v.visibleEntities, tables, groups, notes));
 
   return { ok: true, model: { tables, refs, groups, notes, views } };
+}
+
+/** 컴파일러의 줄·칸은 0부터 센다. */
+const range = ({ startPos, endPos }: Pick<SyntaxNode, "startPos" | "endPos">) => ({
+  from: { line: startPos.line + 1, column: startPos.column + 1 },
+  to: { line: endPos.line + 1, column: endPos.column + 1 },
+});
+
+/** partial을 펼친 크기가 상한을 넘으면 그 오류. SQL 내보내기와 마이그레이션도 펼치기 전에 부른다(exactDbml.ts) */
+export function partialOverflow(compiler: Compiler): DbmlDiagnostic | undefined {
+  const table = tooManyPartials(compiler);
+  if (!table) return undefined;
+  const message = `TablePartial을 펼치면 열이나 관계가 너무 많습니다(열 ${MAX_PARTIAL_COLUMNS}개, 관계 ${MAX_PARTIAL_REFS}개까지). partial의 열이나 partial을 쓰는 테이블을 줄여 주세요`;
+  return { ...range(table), message };
 }
 
 /**
