@@ -27,6 +27,11 @@ describe("화이트보드 파일 읽기", () => {
     expect(parseBoard(JSON.stringify({ type: "excalidraw", elements: [], appState: "x" }))).toBeNull();
   });
 
+  it("이 앱보다 새 형식이면 열지 않는다", () => {
+    expect(parseBoard(JSON.stringify({ type: "excalidraw", version: 3, elements: [] }))).toBeNull();
+    expect(parseBoard(JSON.stringify({ type: "excalidraw", elements: [] }))).not.toBeNull();
+  });
+
   it("저장 대상이 아닌 화면 상태는 읽지 않는다", () => {
     const appState = { viewBackgroundColor: "#fff", gridModeEnabled: false, gridSize: null, collaborators: {}, selectedElementIds: null };
     expect(savedState(appState as never)).toEqual({ viewBackgroundColor: "#fff", gridModeEnabled: false });

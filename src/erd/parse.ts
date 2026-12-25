@@ -1,7 +1,21 @@
 // DBML 텍스트 → ErdModel 또는 오류 목록. DBML 컴파일러를 아는 유일한 모듈이다 (DESIGN 7).
 // @dbml/core 대신 그 안의 DBML 컴파일러 @dbml/parse만 쓴다. @dbml/core는 SQL 파서(ANTLR) 때문에 Worker가 15.7MB가 된다(M2 측정).
-import { Compiler, DEFAULT_ENTRY, MemoryProjectLayout, type Column, type Database, type TablePartial } from "@dbml/parse";
+import {
+  BlockExpressionNode,
+  Compiler,
+  DEFAULT_ENTRY,
+  ElementKind,
+  FunctionApplicationNode,
+  MemoryProjectLayout,
+  PrefixExpressionNode,
+  type Column,
+  type Database,
+  type ElementDeclarationNode,
+  type SyntaxNode,
+  type TablePartial,
+} from "@dbml/parse";
 import { DEFAULT_SCHEMA, EMPTY_MODEL, type Cardinality, type ErdGroup, type ErdModel, type ErdNote, type ErdRef, type ErdTable, type ErdView } from "./model.ts";
+import { MULTI_FILE, multiFileError } from "./multiFile.ts";
 
 export interface DbmlDiagnostic {
   from: { line: number; column: number }; // 1부터 센다
@@ -9,23 +23,23 @@ export interface DbmlDiagnostic {
   message: string;
 }
 
+// partial을 펼쳐 생기는 열과 관계의 상한. 몇 KB짜리 문서가 수백만 열이 되면, 평면도가 미리보기를 그리려고 읽는 것만으로 화면이 죽는다.
+// 표 1000개에 열 50개짜리 partial을 넣은 만큼이다. 테이블에 직접 적은 열은 세지 않는다
+const MAX_PARTIAL_COLUMNS = 50_000;
+const MAX_PARTIAL_REFS = 5_000; // 컴파일러가 관계를 서로 견주어, 2만 개면 1분 넘게 걸린다
+
 export type ParseResult = { ok: true; model: ErdModel } | { ok: false; diagnostics: DbmlDiagnostic[] };
 
 export function parseDbml(text: string): ParseResult {
   const layout = new MemoryProjectLayout();
   layout.setSource(DEFAULT_ENTRY, text);
   const compiler = new Compiler(layout);
+  const large = partialOverflow(compiler);
+  if (large) return { ok: false, diagnostics: [large] };
   const errors = compiler.parse.errors(DEFAULT_ENTRY);
   if (errors.length > 0) {
-    // 컴파일러의 줄·칸은 0부터 센다.
-    return {
-      ok: false,
-      diagnostics: errors.map((e) => ({
-        from: { line: e.nodeOrToken.startPos.line + 1, column: e.nodeOrToken.startPos.column + 1 },
-        to: { line: e.nodeOrToken.endPos.line + 1, column: e.nodeOrToken.endPos.column + 1 },
-        message: e.diagnostic,
-      })),
-    };
+    const multiFile = multiFileError(errors);
+    return { ok: false, diagnostics: (multiFile ? [multiFile] : errors).map((e) => ({ ...range(e.nodeOrToken), message: multiFile ? MULTI_FILE : e.diagnostic })) };
   }
   const db = compiler.parse.rawDb(DEFAULT_ENTRY);
   if (!db) return { ok: true, model: EMPTY_MODEL };
@@ -110,6 +124,46 @@ export function parseDbml(text: string): ParseResult {
   const views = db.diagramViews.map((v) => resolveView(v.name, v.visibleEntities, tables, groups, notes));
 
   return { ok: true, model: { tables, refs, groups, notes, views } };
+}
+
+/** 컴파일러의 줄·칸은 0부터 센다. */
+const range = ({ startPos, endPos }: Pick<SyntaxNode, "startPos" | "endPos">) => ({
+  from: { line: startPos.line + 1, column: startPos.column + 1 },
+  to: { line: endPos.line + 1, column: endPos.column + 1 },
+});
+
+/** partial을 펼친 크기가 상한을 넘으면 그 오류. SQL 내보내기와 마이그레이션도 펼치기 전에 부른다(exactDbml.ts) */
+export function partialOverflow(compiler: Compiler): DbmlDiagnostic | undefined {
+  const table = tooManyPartials(compiler);
+  if (!table) return undefined;
+  const message = `TablePartial을 펼치면 열이나 관계가 너무 많습니다(열 ${MAX_PARTIAL_COLUMNS}개, 관계 ${MAX_PARTIAL_REFS}개까지). partial의 열이나 partial을 쓰는 테이블을 줄여 주세요`;
+  return { ...range(table), message };
+}
+
+/**
+ * partial을 펼쳐 생기는 열이나 관계가 상한을 넘는 첫 테이블. 컴파일러는 오류를 찾으면서 이미 표마다 partial을 펼치므로 문법만 읽은 트리에서 어림한다.
+ * 관계는 partial의 글에서 `ref:`를 센다.
+ */
+function tooManyPartials(compiler: Compiler): ElementDeclarationNode | undefined {
+  const { ast } = compiler.parseFile(DEFAULT_ENTRY).getValue();
+  const text = (node: SyntaxNode | undefined) => (node ? ast.source.slice(node.start, node.end) : "");
+  const nameOf = (node: SyntaxNode | undefined) => text(node).replace(/^"|"$/g, "");
+  const itemsOf = (e: ElementDeclarationNode) => (e.body instanceof BlockExpressionNode ? e.body.body : []);
+  const sizes = new Map<string, { columns: number; refs: number }>();
+  for (const e of ast.declarations) {
+    if (e.isKind(ElementKind.TablePartial)) sizes.set(nameOf(e.name), { columns: itemsOf(e).length, refs: text(e).match(/\bref\s*:/gi)?.length ?? 0 });
+  }
+  let columns = 0;
+  let refs = 0;
+  return ast.declarations.find((e) => {
+    for (const item of itemsOf(e)) {
+      if (!(item instanceof FunctionApplicationNode && item.callee instanceof PrefixExpressionNode)) continue;
+      const size = sizes.get(nameOf(item.callee.expression));
+      columns += size?.columns ?? 0;
+      refs += size?.refs ?? 0;
+    }
+    return columns > MAX_PARTIAL_COLUMNS || refs > MAX_PARTIAL_REFS;
+  });
 }
 
 /**

@@ -1,0 +1,45 @@
+Table no_key {
+  msg varchar(50)
+}
+
+Table users {
+  id int [pk, increment]
+  name varchar(50)
+}
+
+Table members {
+  group_id int [pk]
+  user_id int [pk]
+}
+
+Table to_uuid {
+  id int [pk, increment]
+  uuid varchar(36) [not null]
+}
+
+Table to_primary {
+  id int [unique, increment]
+  msg varchar(50)
+}
+
+Table partitioned {
+  id int [pk, increment]
+  day date [not null]
+}
+
+Table natural_key {
+  code varchar(10) [pk]
+  name varchar(50)
+}
+
+Table renamed {
+  id int [pk, increment, note: '번호']
+  name varchar(50)
+}
+
+Table numbered {
+  code varchar(10) [pk]
+}
+
+Ref: members.group_id > users.id
+Ref: members.user_id > users.id

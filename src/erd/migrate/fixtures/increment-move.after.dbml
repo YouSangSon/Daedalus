@@ -1,0 +1,15 @@
+// dialects: postgres mysql
+Table moved {
+  id int [pk]
+  seq int [unique, increment]
+}
+
+Table dropped_key {
+  id int
+  msg varchar(50)
+}
+
+Table gained {
+  id bigint [pk, increment]
+  msg varchar(50)
+}

@@ -1,0 +1,56 @@
+Table no_key {
+  id int [pk, increment]
+  msg varchar(50)
+}
+
+Table users {
+  id int [pk, increment]
+  name varchar(50)
+}
+
+Table members {
+  id int [pk, increment]
+  group_id int [not null]
+  user_id int [not null]
+
+  indexes {
+    (group_id, user_id) [unique]
+  }
+}
+
+Table to_uuid {
+  id int [unique, increment]
+  uuid varchar(36) [pk]
+}
+
+Table to_primary {
+  id int [pk, increment]
+  msg varchar(50)
+}
+
+Table partitioned {
+  id int [increment]
+  day date [not null]
+
+  indexes {
+    (id, day) [pk]
+  }
+}
+
+Table natural_key {
+  id int [pk, increment]
+  name varchar(50)
+}
+
+Table renamed {
+  renamed_id int [pk, increment, note: '번호']
+  name varchar(50)
+}
+
+Table numbered {
+  code varchar(10) [pk]
+  seq int [unique, increment]
+}
+
+Ref: members.group_id > users.id
+Ref: members.user_id > users.id

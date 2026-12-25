@@ -1,12 +1,12 @@
 //! 대화상자는 Rust가 띄운다. 프런트엔드는 임의의 경로를 작업 폴더로 지정할 수 없다.
 
-use crate::workspace::{open_root, remember_workspace, to_workspace, Workspace, WorkspaceState};
+use crate::workspace::{explain, on_disk, remember_workspace, set_root, to_workspace, write_export, Workspace, WorkspaceState};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use std::io::Read;
 use std::path::Path;
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 /// 가져올 파일의 상한. 실수로 고른 큰 파일을 통째로 메모리에 올려 앱이 멈추지 않게 한다.
@@ -21,11 +21,11 @@ pub struct ImportedFile {
 }
 
 #[tauri::command]
-pub async fn pick_workspace(app: AppHandle, state: State<'_, WorkspaceState>) -> Result<Option<Workspace>, String> {
+pub async fn pick_workspace(app: AppHandle) -> Result<Option<Workspace>, String> {
     let dialog = app.dialog().file().set_title("작업 폴더 열기");
     // Windows에서는 부모 창을 정해야 고르는 동안 앱을 쓸 수 없다. 옛 폴더의 문서를 고치는 사이 폴더가 바뀌지 않게 한다
     #[cfg(windows)]
-    let dialog = match tauri::Manager::get_webview_window(&app, "main") {
+    let dialog = match app.get_webview_window("main") {
         Some(window) => dialog.set_parent(&window),
         None => dialog,
     };
@@ -34,10 +34,13 @@ pub async fn pick_workspace(app: AppHandle, state: State<'_, WorkspaceState>) ->
     };
     let root = picked.into_path().map_err(|e| e.to_string())?;
     // 기억에 실패하면 폴더도 바꾸지 않는다. 재시작 후 다른 폴더가 열리는 어긋남을 막는다.
-    remember_workspace(&app, &root)?;
-    let workspace = to_workspace(&root);
-    *open_root(&state)? = Some(root);
-    Ok(Some(workspace))
+    on_disk(move || {
+        remember_workspace(&app, &root)?;
+        let workspace = to_workspace(&root);
+        set_root(&app.state::<WorkspaceState>(), root)?;
+        Ok(Some(workspace))
+    })
+    .await
 }
 
 /// 사용자가 고른 SQL 파일을 읽는다. 작업 폴더 밖의 파일이어도 되고, 경로는 프런트엔드에 넘기지 않는다.
@@ -55,7 +58,7 @@ pub async fn import_sql_file(app: AppHandle) -> Result<Option<ImportedFile>, Str
 /// 상한까지만 읽는다. 크기는 메타데이터가 아니라 실제로 읽은 양으로 판단한다.
 fn read_import(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(max + 1).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
+    std::fs::File::open(path).and_then(|file| file.take(max + 1).read_to_end(&mut bytes)).map_err(explain)?;
     if bytes.len() as u64 > max {
         return Err(format!("파일이 너무 큽니다. {}MB까지 가져올 수 있습니다", max / 1024 / 1024));
     }
@@ -116,6 +119,6 @@ pub async fn export_file(app: AppHandle, request: Request<'_>) -> Result<Option<
         return Ok(None);
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    write_export(&path, bytes).map_err(explain)?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }

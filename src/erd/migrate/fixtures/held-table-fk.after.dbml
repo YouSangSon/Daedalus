@@ -1,0 +1,11 @@
+Table users {
+  id bigint [pk]
+  name varchar(50)
+}
+
+Table orders {
+  id int [pk]
+  user_id bigint
+}
+
+Ref fk_orders_user: orders.user_id > users.id

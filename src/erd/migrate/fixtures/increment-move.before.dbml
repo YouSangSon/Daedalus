@@ -1,0 +1,14 @@
+Table moved {
+  id int [pk, increment]
+  seq int [unique, not null]
+}
+
+Table dropped_key {
+  id int [pk, increment]
+  msg varchar(50)
+}
+
+Table gained {
+  id int
+  msg varchar(50)
+}
