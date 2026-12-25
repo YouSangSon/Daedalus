@@ -38,7 +38,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 same-file = "1"
 tauri-plugin-single-instance = "2"
 webview2-com = "0.39"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-version = "0.1"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
