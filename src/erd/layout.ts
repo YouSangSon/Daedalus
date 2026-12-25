@@ -1,5 +1,5 @@
 // 테이블·메모 위치: 위치 파일 읽기·쓰기, 새 테이블·메모 배치, ELK 자동 정렬 (DESIGN 5·8.4·26.2).
-import ELK from "elkjs/lib/elk.bundled.js";
+import type { ELK } from "elkjs/lib/elk-api";
 import type { ErdModel, ErdTable, TableId } from "./model";
 
 export interface XY {
@@ -176,19 +176,20 @@ export function groupRect(members: Rect[]): Rect | null {
   };
 }
 
-const elk = new ELK();
+/** ELK에 그래프를 넘겨 자리를 받는다. 앱은 Worker(elkWorker.ts)로, 시험은 그 자리에서 계산한다. */
+export type GraphLayout = ELK["layout"];
 
 /**
  * 모든 테이블의 위치를 새로 계산한다. 텍스트에 없는 테이블의 위치는 결과에 없다. 메모는 사람이 의미를 두고 놓은 자리라 옮기지 않는다.
  * 그룹은 ELK의 묶음 노드로 넘겨 같은 그룹의 표를 모은다. 묶음 안 노드의 좌표는 부모 기준이라 절대 좌표로 바꾼다.
  */
-export async function autoLayout(model: ErdModel, sizes: Record<TableId, Size>): Promise<Record<TableId, XY>> {
+export async function autoLayout(model: ErdModel, sizes: Record<TableId, Size>, layout: GraphLayout): Promise<Record<TableId, XY>> {
   const leaf = (t: ErdTable) => ({ id: t.id, ...sizes[t.id] });
   const groupOf = new Map(model.groups.flatMap((g, i) => g.tables.map((id) => [id, i] as const)));
   const grouped = model.groups
     .map((_, i) => model.tables.filter((t) => groupOf.get(t.id) === i))
     .filter((members) => members.length > 0);
-  const graph = await elk.layout({
+  const graph = await layout({
     id: "root",
     layoutOptions: {
       "elk.algorithm": "layered",

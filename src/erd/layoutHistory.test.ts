@@ -1,7 +1,11 @@
+import ELK from "elkjs/lib/elk.bundled.js";
 import { expect, it } from "vitest";
 import { autoLayout, estimateSize, serializeLayout, type LayoutFile } from "./layout";
 import { NO_HISTORY, record, renameTable, travel, type History } from "./layoutHistory";
 import type { ErdModel } from "./model";
+
+const elk = new ELK();
+const layoutNow = elk.layout.bind(elk);
 
 const model: ErdModel = {
   tables: ["a", "b", "c", "d"].map((name) => ({ id: `public.${name}`, schema: "public", name, columns: [] })),
@@ -48,7 +52,7 @@ it("세 번 옮기고 정렬하고 하나 더 옮긴 것을 다섯 번에 되돌
   s.move("public.a", 50);
   s.move("public.b", 60);
   s.move("public.c", 70);
-  s.do({ tables: await autoLayout(model, Object.fromEntries(model.tables.map((t) => [t.id, estimateSize(t)]))) });
+  s.do({ tables: await autoLayout(model, Object.fromEntries(model.tables.map((t) => [t.id, estimateSize(t)])), layoutNow) });
   s.move("public.d", 5000);
   const last = serializeLayout(s.layout);
   expect(s.steps).toEqual([5, 0]);

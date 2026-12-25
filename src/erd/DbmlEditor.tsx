@@ -8,6 +8,7 @@ import { tags } from "@lezer/highlight";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { useDark } from "../app/useDark";
 import { dbmlLanguage } from "./dbmlLanguage";
+import { lineBreakOf } from "./lineBreak";
 import type { DbmlDiagnostic } from "./parse";
 
 const EXAMPLE = `// 예시입니다. 쓰기 시작하면 사라집니다.
@@ -56,7 +57,7 @@ export function DbmlEditor({ initial, diagnostics, onChange }: Props) {
   });
 
   useEffect(() => {
-    const eol = initial.includes("\r\n") ? "\r\n" : "\n"; // CodeMirror는 줄바꿈을 버린다. 파일이 쓰던 것으로 되돌려 저장한다
+    const eol = lineBreakOf(initial); // CodeMirror는 줄바꿈을 버린다. 파일이 쓰던 것으로 되돌려 저장한다
     const editor = new EditorView({
       parent: host.current!,
       state: EditorState.create({
@@ -69,6 +70,7 @@ export function DbmlEditor({ initial, diagnostics, onChange }: Props) {
           theme.of([]),
           lintGutter(),
           placeholder(EXAMPLE),
+          EditorView.contentAttributes.of({ "aria-label": "DBML 편집기" }), // 없으면 예시가 이름으로 읽힌다
           EditorView.updateListener.of((update) => {
             if (update.docChanged) onChangeRef.current(update.state.doc.sliceString(0, undefined, eol));
           }),

@@ -25,9 +25,10 @@ export function commandOf(e: Key, mac = IS_MAC): Command | null {
 }
 
 /** ERD 그림의 단축키. 글 편집기와 같은 키라 앱 전체에서 듣지 않고, 보이는 ERD가 글 칸에 초점이 없을 때 듣는다. */
-export function erdCommandOf(e: Key, mac = IS_MAC): "undo" | "redo" | null {
+export function erdCommandOf(e: Key, mac = IS_MAC): "undo" | "redo" | "findTable" | null {
   if (e.altKey || !withCommandKey(e, mac)) return null;
   const letter = letterOf(e);
+  if (letter === "f") return e.shiftKey ? null : "findTable";
   if (letter === "z") return e.shiftKey ? "redo" : "undo";
   return letter === "y" && !mac && !e.shiftKey ? "redo" : null; // Windows 편집기의 다시 하기는 Ctrl+Y다
 }
@@ -50,6 +51,7 @@ export const keysFor = (mac: boolean) => ({
   sidebar: mac ? "⌘\\" : "Ctrl+\\",
   undo: mac ? "⌘Z" : "Ctrl+Z",
   redo: mac ? "⇧⌘Z" : "Ctrl+Shift+Z",
+  findTable: mac ? "⌘F" : "Ctrl+F",
   rename: "F2",
   trash: mac ? "⌘⌫" : "Delete",
   quit: mac ? "⌘Q" : "Ctrl+Q",

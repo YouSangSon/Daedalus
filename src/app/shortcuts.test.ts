@@ -23,6 +23,7 @@ test("ERD 배치 되돌리기는 편집기의 실행 취소와 같은 키다", (
   const cmd = { metaKey: true }, ctrl = { ctrlKey: true }, shift = { shiftKey: true };
   expect([erdCommandOf(press("z", "KeyZ", cmd), true), erdCommandOf(press("Z", "KeyZ", { ...cmd, ...shift }), true)]).toEqual(["undo", "redo"]);
   expect([erdCommandOf(press("z", "KeyZ", ctrl), false), erdCommandOf(press("Z", "KeyZ", { ...ctrl, ...shift }), false), erdCommandOf(press("y", "KeyY", ctrl), false)]).toEqual(["undo", "redo", "redo"]);
+  expect([erdCommandOf(press("f", "KeyF", cmd), true), erdCommandOf(press("ㄹ", "KeyF", ctrl), false), erdCommandOf(press("f", "KeyF", ctrl), true)]).toEqual(["findTable", "findTable", null]);
   expect([erdCommandOf(press("ㅋ", "KeyZ", cmd), true), erdCommandOf(press("Process", "KeyZ", ctrl), false)]).toEqual(["undo", "undo"]); // 한글 입력 상태
   expect([erdCommandOf(press("z", "KeyZ", ctrl), true), erdCommandOf(press("y", "KeyY", cmd), true), erdCommandOf(press("z", "KeyZ", { ...ctrl, altKey: true }), false), erdCommandOf(press("z", "KeyZ"), true)]).toEqual([null, null, null, null]);
   expect([commandOf(press("z", "KeyZ", cmd), true), commandOf(press("z", "KeyZ", ctrl), false)]).toEqual([null, null]); // 앱 전체에서 가로채면 다른 편집기의 실행 취소가 막힌다

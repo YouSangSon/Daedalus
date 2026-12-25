@@ -1,6 +1,10 @@
+import ELK from "elkjs/lib/elk.bundled.js";
 import { describe, expect, it } from "vitest";
 import { autoLayout, carryRenamed, estimateSize, groupRect, parseLayout, placeNewNotes, placeNewTables, serializeLayout, type Rect, type Size, type XY } from "./layout";
 import type { ErdModel, ErdRef, ErdTable } from "./model";
+
+const elk = new ELK();
+const layoutNow = elk.layout.bind(elk);
 
 const table = (name: string, columns = 3): ErdTable => ({
   id: `public.${name}`,
@@ -145,7 +149,7 @@ describe("autoLayout", () => {
       views: [],
     };
     const sizes = sizesOf(model);
-    const positions = await autoLayout(model, sizes);
+    const positions = await autoLayout(model, sizes, layoutNow);
     expect(Object.keys(positions).sort()).toEqual(model.tables.map((t) => t.id).sort());
     expectNoOverlap(positions, sizes);
   });
@@ -162,7 +166,7 @@ describe("autoLayout", () => {
       groups: [{ name: "shop", tables: ["public.orders", "public.items", "public.audit"] }, { name: "ops", tables: ["public.logs", "public.plans"] }],
     };
     const sizes = sizesOf(model);
-    const positions = await autoLayout(model, sizes);
+    const positions = await autoLayout(model, sizes, layoutNow);
     expect(Object.keys(positions).sort()).toEqual(model.tables.map((t) => t.id).sort());
     expectNoOverlap(positions, sizes);
     for (const g of model.groups) {

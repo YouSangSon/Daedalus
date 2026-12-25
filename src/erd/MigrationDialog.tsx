@@ -132,7 +132,7 @@ export function MigrationDialog(props: {
               {result.text}
             </p>
           ) : (
-            <pre className="migration-sql" aria-label="마이그레이션 SQL">
+            <pre className="migration-sql" role="region" aria-label="마이그레이션 SQL" tabIndex={0}>
               {sql ?? (base ? "만드는 중…" : "기준을 고르세요")}
             </pre>
           )}

@@ -2,6 +2,7 @@
 import { memo } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { handleId, type TableFlowNode } from "./flow";
+import { inkOn } from "./ink";
 import { DEFAULT_SCHEMA, type ErdColumn } from "./model";
 
 const flags = (c: ErdColumn) =>
@@ -10,7 +11,7 @@ const flags = (c: ErdColumn) =>
 export const TableNode = memo(function TableNode({ data: { table } }: NodeProps<TableFlowNode>) {
   return (
     <div className="erd-table" title={table.note}>
-      <div className="erd-table-name" style={table.headerColor ? { background: table.headerColor, color: "#fff" } : undefined}>
+      <div className="erd-table-name" style={table.headerColor ? { background: table.headerColor, color: inkOn(table.headerColor) } : undefined}>
         {table.schema === DEFAULT_SCHEMA ? table.name : table.id}
       </div>
       {table.columns.map((c) => (
